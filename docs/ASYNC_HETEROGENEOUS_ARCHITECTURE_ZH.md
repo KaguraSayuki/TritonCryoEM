@@ -18,16 +18,16 @@
 
 ## 2. 异构节点模型、准入门控与跨厂商数值溯源
 
-记候选节点集合为 $\mathcal{P} = \{1, \dots, P\}$，通过 PCIe 与主机 `Gloo`/TCP 固定内存通信。启动阶段通过 2 秒微基准标定各节点能力四元组：
+记候选节点集合为 $\mathcal{P} = \lbrace 1, \dots, P \rbrace$，通过 PCIe 与主机 `Gloo`/TCP 固定内存通信。启动阶段通过 2 秒微基准标定各节点能力四元组：
 
 $$
-\mathcal{C}_p = (\mu_p,\; M_p,\; \beta_p,\; \text{isa}_p)
+\mathcal{C}_p = (\mu_p, M_p, \beta_p, \text{isa}_p)
 $$
 
 - **吞吐准入下限门控（`mu_min`）**：低功耗共享内存核显（如笔记本 `Radeon 780M`）吞吐不足桌面独显的几十分之一。在工作守恒租约粒度 $c$ 下，尾块失衡上界为 $c / \mu_{\min}$：
 
 $$
-T_{\text{E}} \le \frac{W}{\sum_{p \in \mathcal{P}_{\text{act}}} \mu_p} + \frac{c}{\mu_{\min}}, \qquad \mu_p \ge 0.05 \sum_{q \in \mathcal{P}} \mu_q, \qquad T_{\text{prep}, p} \le 0.20\,T_{\text{step}}
+T_{\text{E}} \le \frac{W}{\sum_{p \in \mathcal{P}_{\text{act}}} \mu_p} + \frac{c}{\mu_{\min}}, \qquad \mu_p \ge 0.05 \sum_{q \in \mathcal{P}} \mu_q, \qquad T_{\text{prep}, p} \le 0.20 \cdot T_{\text{step}}
 $$
 
 从理论上解释了为何混入极慢设备反而会拉长单步尾延迟。仅满足上述两项门控阈值的节点进入活跃池 $\mathcal{P}_{\text{act}}$；其余设备自动旁路。
@@ -43,7 +43,7 @@ $$
 2. **分片极坐标模板构建计入总 $T_{\text{E}}$**：收到新广播的球内参考体 $V_{\text{sphere}}^{(t)}$ 后，节点 $p$ 只需为**自己负责的方向分片 $V_p$ （$\approx w_p V$）** 重建极坐标谐波模板库（模板构建本身也随方向切分被多卡并行摊薄）。单步真实 E-step 耗时明确记为：
 
 $$
-T_{\text{E}, p}(R_t) = T_{\text{prep}}\!\left(V_p, R_t\right) + T_{\text{score}}\!\left(N, V_p, R_t\right)
+T_{\text{E}, p}(R_t) = T_{\text{prep}}(V_p, R_t) + T_{\text{score}}(N, V_p, R_t)
 $$
 
    随着频率推进半径 $R_t$ 增大，$T_{\text{prep}}$ 与 $T_{\text{score}}$ 同步上升，计算通信比均基于包含建模板在内的完整 $T_{\text{E}}$ 评估。

@@ -18,10 +18,10 @@ Pooling those cards requires crossing three practical barriers: `NCCL` and `RCCL
 
 ## 2. Pool Capability Tuple, Admission Gate, and Hardware Provenance
 
-Let $\mathcal{P} = \{1, \dots, P\}$ denote candidate GPU nodes linked over PCIe and TCP/Ethernet (`Gloo` pinned host-RAM transport). A 2-second startup micro-probe measures each node's tuple:
+Let $\mathcal{P} = \lbrace 1, \dots, P \rbrace$ denote candidate GPU nodes linked over PCIe and TCP/Ethernet (`Gloo` pinned host-RAM transport). A 2-second startup micro-probe measures each node's tuple:
 
 $$
-\mathcal{C}_p = (\mu_p,\; M_p,\; \beta_p,\; \text{isa}_p)
+\mathcal{C}_p = (\mu_p, M_p, \beta_p, \text{isa}_p)
 $$
 
 where $\mu_p$ is measured scoring throughput (pose-particles/s), $M_p$ is usable free VRAM, $\beta_p$ is host-link bandwidth, and $\text{isa}_p$ identifies the matrix instruction path (`sm_89` CUDA Tensor Core vs `gfx1201` RDNA 4 `v_wmma_f32_16x16x16_f16`).
@@ -30,7 +30,7 @@ where $\mu_p$ is measured scoring throughput (pose-particles/s), $M_p$ is usable
 Low-power integrated GPUs (such as laptop `Radeon 780M` APUs sharing DDR5 RAM) deliver `< 3%` of a discrete desktop card's throughput while paying full 3D template-preparation and lease-scheduling overhead. Node $p$ enters the active pool $\mathcal{P}_{\text{act}}$ only if:
 
 $$
-\mu_p \ge \eta_{\text{admit}} \sum_{q \in \mathcal{P}} \mu_q \quad (\eta_{\text{admit}} = 0.05), \qquad T_{\text{prep}, p} \le 0.20 \, T_{\text{step}}
+\mu_p \ge \eta_{\text{admit}} \sum_{q \in \mathcal{P}} \mu_q \quad (\eta_{\text{admit}} = 0.05), \qquad T_{\text{prep}, p} \le 0.20 \cdot T_{\text{step}}
 $$
 
 Nodes below threshold are gated off automatically. Under a work-conserving pull lease of granularity $c$ views, excluding low-throughput (`mu_p < mu_min`) devices bounds the final-chunk tail imbalance by $c / \mu_{\min}$ (plus dispatch overhead):
@@ -53,7 +53,7 @@ In high-resolution *ab-initio* SGD (`HR-HAIR` regime: minibatch $N = 1000$ parti
    Upon receiving the updated active sphere $V_{\text{sphere}}^{(t)}$, worker $p$ resamples and packs the polar harmonic template bank **only for its leased $V_p$ ($\approx w_p V$) viewing directions** (parallelizing 3D template preparation across the pool alongside scoring). Total worker E-step time is therefore:
 
 $$
-T_{\text{E}, p}(R_t) = T_{\text{prep}}\!\left(V_p, R_t\right) + T_{\text{score}}\!\left(N, V_p, R_t\right)
+T_{\text{E}, p}(R_t) = T_{\text{prep}}(V_p, R_t) + T_{\text{score}}(N, V_p, R_t)
 $$
 
    Both terms grow with active frequency cutoff $R_t$ and are measured together when computing network overhead.
@@ -89,7 +89,11 @@ By contrast, online/incremental Subset-EM and multi-class `Class3D` SGD update 3
 Each worker retains its deterministic `FP32` rounding residual in `FP64`:
 
 $$
-\Delta_p^{(e)} = \operatorname{fl}_{32}\!\left(\delta A_p^{(e)} + e_p^{(e-1)}\right), \qquad e_p^{(e)} = \left(\delta A_p^{(e)} + e_p^{(e-1)}\right) - \operatorname{ext}_{64}\!\left(\Delta_p^{(e)}\right), \qquad G^{(E)} + \sum_p e_p^{(E)} = \sum_{p, e} \delta A_p^{(e)}
+\Delta_p^{(e)} = \mathrm{fl}_{32}\left(\delta A_p^{(e)} + e_p^{(e-1)}\right), \qquad e_p^{(e)} = \left(\delta A_p^{(e)} + e_p^{(e-1)}\right) - \mathrm{ext}_{64}\left(\Delta_p^{(e)}\right)
+$$
+
+$$
+G^{(E)} + \sum_p e_p^{(E)} = \sum_{p, e} \delta A_p^{(e)}
 $$
 
 Telescoping conservation holds up to ordinary `FP64` addition roundoff (and `FP32` collective tree rounding when not upcast before reduction, which `DevicePool` avoids by upcasting transferred `FP32` buffers to `FP64` prior to summation), keeping wire quantization error bounded by current residuals $|e_p^{(E)}| \le 2^{-24} |x^{(E)}|$ rather than growing across epochs $E$.
