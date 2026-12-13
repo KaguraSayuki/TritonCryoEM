@@ -7,7 +7,7 @@
 | `v0.1.0 – v0.1.2` | Cross-vendor Triton E/M Fourier kernels, zero 4D slice VRAM, lock-free CSR 3D backprojection | Completed |
 | `v0.2.0` | Multi-scale `Refine3D`, Bayesian orientation weights, 1D `CtfRefine`, micelle suppression, `RELION 4/5` CLI | Completed |
 | `v0.2.1` | Zero-prior `Ab-Initio`, $SO(3)/SO(2)$ Polar-Ring FFT scorer (`26.3×`), 2D multi-GPU & sphere M-step, Zenodo/wwPDB archive | Completed |
-| `v0.2.x` | 3D Wigner-$d$ / active-$R_t$ polar template builder (`v0.2.2`), Rangan `radial-SVD` / `degree-SVD`, NVIDIA `V1 / V2` dispatch | Planned |
+| `v0.2.x` | 3D Wigner `d` / active `R_t` polar template builder (`v0.2.2`), Rangan `radial-SVD` / `degree-SVD`, NVIDIA `V1 / V2` dispatch | Planned |
 | `v0.3.0` | Raw movie alignment, multi-class `HR-Ab`, heterogeneous lab GPU pool leases, `AFIS` beam-tilt `CtfRefine` | Planned |
 
 ---
@@ -38,9 +38,9 @@
 
 ---
 
-## `v0.2.x` (Patch Series) — 3D Wigner-$d$ Polar Template Synthesis (`v0.2.2`), Rangan `radial-SVD` & NVIDIA Dispatch (Planned)
+## `v0.2.x` (Patch Series) — 3D Wigner `d` Polar Template Synthesis (`v0.2.2`), Rangan `radial-SVD` & NVIDIA Dispatch (Planned)
 
-- **3D polar template-bank rebuild acceleration (`v0.2.2`).** With pure scoring compressed to `0.86 s` at $N = 1,000, V = 16,384$, 3D polar template construction (`~2.39 s` out of `3.27 s` total, vs `378.8 s` tiled Cartesian) becomes the dominant per-step cost during frequent SGD reference updates. Because 64-tap cubic gathers from a $2\times$ oversampled $512^3$ half-volume (`268 MB` > `64 MB` Infinity Cache) hit GDDR6 random-read latency, `v0.2.2` combines active-$R_t$ sub-cube truncation during frequency marching with 3D Spherical-Harmonic $\times$ Spherical-Bessel expansion and Wigner-$d$ GEMM slice rotation.
+- **3D polar template-bank rebuild acceleration (`v0.2.2`).** With pure scoring compressed to `0.86 s` at $N = 1,000, V = 16,384$, 3D polar template construction (`~2.39 s` out of `3.27 s` total, vs `378.8 s` tiled Cartesian) becomes the dominant per-step cost during frequent SGD reference updates. Because 64-tap cubic gathers from a $2\times$ oversampled $512^3$ half-volume (`268 MB` > `64 MB` Infinity Cache) hit GDDR6 random-read latency, `v0.2.2` combines Dual Brick-CSR spatial tiling and active `R_t` sub-cube truncation with 3D Spherical-Harmonic $\times$ Spherical-Bessel expansion and Wigner `d` GEMM slice rotation.
 - **Radial-recombination compression (`radial-SVD` / `degree-SVD`, Rangan, *Inverse Problems* 2022) ahead of fused Polar-Ring synthesis.** Recombining the $N_r$ polar radial rings (`108`) into $H_{\text{rad}} \ll N_r$ angular-discriminability principal components (`radial-SVD` for 2D rings and `degree-SVD` across 3D spherical-harmonic degrees) narrows the inner contraction axis $K$ of `[L+1, N·Q, K] @ [L+1, K, V]` ahead of `_polar_dft_topk_kernel`, cutting radial GEMM FLOPs and resident template VRAM by another `3×–6×`.
 
 - **Empirical `V1 / V2` auto-dispatch calibration.** Current M-step selection between in-L2 `V1` scatter and `V2` CSR gather relies on static shape tables from unshifted linear calls. Upcoming `v0.2.x` patches will measure crossover thresholds across Turing (`sm_75`), Ada (`sm_89`), and Blackwell (`sm_120`) L2 sizes, covering shifted, weighted, and cutoff-masked inputs.
