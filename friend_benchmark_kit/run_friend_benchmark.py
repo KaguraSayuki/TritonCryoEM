@@ -1,4 +1,4 @@
-"""Universal 1-Click Friend GPU Benchmark Runner & Telemetry Bundler for TritonCryoEM v0.1.1.
+"""Universal 1-Click Friend GPU Benchmark Runner & Telemetry Bundler for TritonCryoEM v0.2.1.
 
 Executes the exact SHA-256 locked `01_probe_roofline.py` and `cryo_bench_harness.py`
 across D in {64, 128, 192, 256, 320} (using per-box subprocess isolation on Windows to
@@ -245,7 +245,7 @@ def render_friend_markdown_report(
     )
 
     lines = [
-        f"# TritonCryoEM v0.1.1 显卡跨平台实测战报 —— `{gpu_name}`",
+        f"# TritonCryoEM v0.2.1 显卡跨平台实测战报 —— `{gpu_name}`",
         "",
         f"> **测试完成时间**：`{bench_doc['timestamp_utc']}`  ",
         f"> **物理裁判锁校验**：`cryo_bench_harness.py` (`{bench_doc['harness_sha256'][:16]}...`) —— **100% 校验通过**  ",
@@ -344,7 +344,9 @@ def main() -> None:
     args = ap.parse_args()
 
     kit_dir = pathlib.Path(__file__).resolve().parent
-    os.chdir(kit_dir)
+    work_root = kit_dir if (kit_dir / "cryo_bench_harness.py").exists() else kit_dir.parent
+    is_repo_layout = work_root != kit_dir
+    os.chdir(work_root)
 
     # 1. Verify immutable SHA-256 locks so friend's data is 100% paper-compliant
     for fname, exp_sha in (
@@ -352,7 +354,7 @@ def main() -> None:
         ("SPEC.md", EXPECTED_SPEC_SHA256),
         ("01_probe_roofline.py", EXPECTED_PROBE_SHA256),
     ):
-        got = sha256_file(kit_dir / fname)
+        got = sha256_file(work_root / fname)
         if got != exp_sha:
             raise RuntimeError(f"SHA-256 integrity mismatch on {fname}: got {got}, expected {exp_sha}")
     print("[1/5] SHA-256 referee integrity verified!")
@@ -382,11 +384,17 @@ def main() -> None:
 
     # 3. Run Roofline Probe (8MB Cache vs 512MB DRAM copy + 4096^3 GEMM)
     print("[3/5] Running Roofline cache/DRAM bandwidth & GEMM probe (01_probe_roofline.py)...")
-    subprocess.run([sys.executable, str(kit_dir / "01_probe_roofline.py")], check=True)
+    orig_probe_json = (work_root / "hardware_probe.json").read_bytes() if is_repo_layout and (work_root / "hardware_probe.json").exists() else None
+    orig_probe_md = (work_root / "HARDWARE_FACTS.md").read_bytes() if is_repo_layout and (work_root / "HARDWARE_FACTS.md").exists() else None
+    subprocess.run([sys.executable, str(work_root / "01_probe_roofline.py")], check=True)
     probe_json_dst = out_dir / f"hardware_probe_{tag}.json"
     probe_md_dst = out_dir / f"HARDWARE_FACTS_{tag}.md"
-    shutil.copyfile(kit_dir / "hardware_probe.json", probe_json_dst)
-    shutil.copyfile(kit_dir / "HARDWARE_FACTS.md", probe_md_dst)
+    shutil.copyfile(work_root / "hardware_probe.json", probe_json_dst)
+    shutil.copyfile(work_root / "HARDWARE_FACTS.md", probe_md_dst)
+    if orig_probe_json is not None:
+        (work_root / "hardware_probe.json").write_bytes(orig_probe_json)
+    if orig_probe_md is not None:
+        (work_root / "HARDWARE_FACTS.md").write_bytes(orig_probe_md)
 
     # 4. Start live power/clock sampler and run 5-box locked referee
     idle_snap = query_nvidia_smi_snapshot()
@@ -405,13 +413,13 @@ def main() -> None:
             print(f"  -> [{idx_b}/{len(args.boxes)}] Benchmarking D={b} in fresh process...", flush=True)
             cmd_b = [
                 sys.executable,
-                str(kit_dir / "cryo_bench_harness.py"),
+                str(work_root / "cryo_bench_harness.py"),
                 "--gpu-tag", part_tag,
                 "--boxes", str(b),
                 "--require-triton",
             ]
             subprocess.run(cmd_b, env=env, check=True)
-            part_path = kit_dir / f"benchmark_results_{part_tag}.json"
+            part_path = work_root / f"benchmark_results_{part_tag}.json"
             part_doc = json.loads(part_path.read_text(encoding="utf-8"))
             if merged_doc is None:
                 merged_doc = part_doc
@@ -421,14 +429,14 @@ def main() -> None:
                 merged_doc["timestamp_utc"] = part_doc["timestamp_utc"]
             part_path.unlink(missing_ok=True)
         assert merged_doc is not None
-        (kit_dir / f"benchmark_results_{tag}.json").write_text(
+        (work_root / f"benchmark_results_{tag}.json").write_text(
             json.dumps(merged_doc, indent=2), encoding="utf-8"
         )
     else:
         print(f"[4/5] Running 5-box Cryo-EM E-M benchmark ({args.boxes}) — takes ~2–4 minutes...")
         cmd = [
             sys.executable,
-            str(kit_dir / "cryo_bench_harness.py"),
+            str(work_root / "cryo_bench_harness.py"),
             "--gpu-tag", tag,
             "--boxes", *[str(b) for b in args.boxes],
             "--require-triton",
@@ -436,9 +444,11 @@ def main() -> None:
         subprocess.run(cmd, env=env, check=True)
     telemetry_summary = sampler.stop_and_summarize(idle_snap)
 
-    bench_src = kit_dir / f"benchmark_results_{tag}.json"
+    bench_src = work_root / f"benchmark_results_{tag}.json"
     bench_dst = out_dir / f"benchmark_results_{tag}.json"
     shutil.copyfile(bench_src, bench_dst)
+    if is_repo_layout:
+        bench_src.unlink(missing_ok=True)
 
     tel_dst = out_dir / f"gpu_live_telemetry_{tag}.json"
     tel_dst.write_text(

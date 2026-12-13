@@ -157,7 +157,7 @@ def test_mstep_device_table(monkeypatch, name, n, d, use_v1):
 
 
 def test_5090_calibration(monkeypatch, tmp_path):
-    from benchmarks.benchmark_dispatch import save_calibration
+    from benchmarks.scripts.benchmark_dispatch import save_calibration
 
     device = torch.device("cuda:0")
     props = SimpleNamespace(name="NVIDIA GeForce RTX 5090")

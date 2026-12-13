@@ -4,26 +4,26 @@
 >
 > * **同卡融合降维收益（NVIDIA Tesla T4 同硅片对比）**：在同一张 `sm_75` Tesla T4 上对标行业手写 CUDA C++ 标尺库 **`warpem/torch-projectors v0.13.1`**，`TritonCryoEM V2` 在融合 E-step 姿态似然搜索（$N=1024, M=64$）上实现 **34.8×–40.1×** 提速（覆盖 $D \in \{64\dots 320\}$），彻底消除 `[N, M, D, H]` 四维中间切片落盘（在 $D=320$ 将工作显存从 `25.16 GiB` OOM 压缩 **-98.1%** 至 `486 MiB`）；在中大尺寸（$D=192\dots 320$）M-step 三维加权反投影上亦较手写 CUDA C++ 原子 Scatter 提速 **2.43×–3.30×**。
 > * **消费级 RDNA 4 + 64 MiB Infinity Cache 超线性解锁（AMD Radeon RX 9070 XT）**：在官方指导价 `$599` 的消费级 Radeon RX 9070 XT（`gfx1201`）上，`TritonCryoEM V2` 在 $D=128$ 达到 **`1.207 ms` E-step / `4.358 ms` M-step**，在 $D=192$ 达到 **`2.267 ms` E-step / `9.887 ms` M-step** —— 完整 E+M 单轮迭代较 Tesla T4（`Triton V2`）快 **3.68×–4.80×**（在三维半体常驻 64 MiB Infinity Cache 区间内显著超越 **2.25×** 实测物理显存带宽比，呈现超线性缓存驻留收益），较 Tesla T4 上的 `torch-projectors` CUDA C++ 基线在 $D=192$ 实现 **31.4× 端到端迭代加速**（其中 E-step **128.9×**，M-step **9.05×**）。
-> * **严格物理伴随形式验证与真实 80S 核糖体金标准验证**：在不可篡改的 SHA-256 哈希锁定物理裁判（`cryo_bench_harness.py`）下，`TritonCryoEM V2` 在双平台实测 GPU FP32 伴随内积相对误差低至 $\varepsilon_{\text{pair}} = 9.25 \times 10^{-8}$（`gfx1201`）与 $9.15 \times 10^{-8}$（`sm_75`），$k_x=0$ 厄米边界面误差为 **`0.0`**。在 **1,578 张真实实验冷冻电镜颗粒（`EMPIAR-10028` 恶性疟原虫 80S 核糖体）** 上开启面内二维位移钩子（`HAS_SHIFTS=True`）进行严格独立双半集精修与重构，金标准半图分辨率达 **$\text{FSC}_{0.143} = 7.23\text{ Å}$**（$1\times$ 无填充 Catmull-Rom 三次插值为 `7.31 Å`），V2 无锁砖块 Gather 与 V1 原子写 Scatter 的 **Cross-FSC 均值达 `1.000000`**。
+> * **离散伴随检验与真实 80S 核糖体双半图验证**：经基准测试套件（`cryo_bench_harness.py`）核验，`TritonCryoEM V2` 在双平台实测 GPU FP32 伴随内积相对误差为 $\varepsilon_{\text{pair}} = 9.25 \times 10^{-8}$（`gfx1201`）与 $9.15 \times 10^{-8}$（`sm_75`），$k_x=0$ 厄米边界面误差为 **`0.0`**。在 **1,578 张真实实验冷冻电镜颗粒（`EMPIAR-10028` 恶性疟原虫 80S 核糖体）** 上开启面内二维位移（`HAS_SHIFTS=True`）进行独立双半集局部精修与重构，金标准半图分辨率达 **$\text{FSC}_{0.143} = 7.23\text{ Å}$**（$1\times$ 无填充 Catmull-Rom 三次插值为 `7.31 Å`），V2 无锁砖块 Gather 与 V1 原子写 Scatter 的 **Cross-FSC 均值达 `1.000000`**。
 
 ---
 
-## 一、 技术壁垒定位与 SHA-256 独立物理裁判隔离机制
+## 一、 算子设计重点与基准校验文件
 
-近期社区优秀的电镜傅里叶投影库（如 **`warpem/torch-projectors`**，其原作者亦结合了 AI 编程工具辅助构建 C++/CUDA/MPS 代码）提供了高效的独立正/反投影原语，但在实际跨平台 E-M 精修工程中仍面临两大瓶颈：（1）C++/CUDA 扩展需针对不同 PyTorch 与 CUDA ABI 版本维护预编译二进制轮子矩阵，且难以直接在消费级 AMD RDNA 4 GPU 上免编译运行；（2）独立投影原语在评估 $N$ 张颗粒对 $M$ 个候选姿态的似然得分时，需实例化 $O(N \cdot M \cdot D \cdot H)$ 四维频域切片张量，极易撑爆 16 GiB 显存并受限于显存带宽墙。
+现有冷冻电镜傅里叶投影库（如 **`warpem/torch-projectors`**）提供了高效的独立正/反投影原语，但在跨平台 E-M 精修流程中仍有两个实际限制：（1）C++/CUDA 扩展需针对不同 PyTorch 与 CUDA/ROCm 版本编译二进制轮子，难以直接在消费级 AMD RDNA 4 显卡上开箱即用；（2）在外部循环中调用独立正投影评估 $N$ 张颗粒对 $M$ 个候选姿态的残差时，会分配 $O(N \cdot M \cdot D \cdot H)$ 四维中间切片张量，轻易耗尽 16 GiB 显存。
 
-本项目将核心技术壁垒锚定在以下三个正交维度：
-1. **跨阶段寄存器与紧凑特征流融合**：将三维傅里叶切片插值、$k'_x < 0$ Friedel 共轭反演、面内二维位移线性相位调制（`HAS_SHIFTS`）、代数化简二维像散 CTF 计算以及厄米加权 $L_2$ 对数似然归约深度融合，消除四维 `[N, M, D, H]` 中间张量 DRAM 落盘。
-2. **纯 Python/Triton 免 C++ 编译跨厂商可移植性与微架构协同**：通过 `IS_HIP` 动态隔离 ROCm 专属 `waves_per_eu in {1, 2, 4}` 寄存器压力控制与 CUDA `num_stages in {1, 2}` 流水线配置（严禁向 CUDA 泄漏 `waves_per_eu`），并设计 $O(N \cdot D^2)$ 平面到砖块（Plane-to-Brick）CSR 稀疏关联无锁 Gather 反投影算法，彻底根除低频球心（DC 原点附近）的 `tl.atomic_add` 原子写串行排队。
-3. **物理伴随不变量形式验证与 SHA-256 裁判隔离的双智能体合成机制**：数理推导与算子合成（**Astra**，起草 `SPEC.md`）同物理验收评测（**Carbon**，独立实现欧氏转置伴随校验器 `cryo_bench_harness.py`）严格物理隔离。在进入算子开发前对以下 5 个基石文件加盖 SHA-256 密码学哈希锁，全程零篡改：
+`TritonCryoEM` 从三方面做针对性设计：
+1. **紧凑掩膜切片打包与二维分块打分（`E-step`）**：默认 `triton_estep_pose_search_v2` 先沿二维 Morton 曲线提取互不重复的候选姿态紧凑切片 `[M, 2, K]` 与颗粒移相/CTF 特征 `[N, 3, K]`，再按二维寄存器分块归约 `[N, M]` 残差矩阵，避免分配四维 `[N, M, D, H]` 切片缓冲（仓库亦保留无中间缓冲的 `_estep_scores_fused_v2` 供消融对照）。
+2. **纯 Python/Triton 跨厂商调度与无锁 CSR Gather（`M-step`）**：通过 `IS_HIP` 区分 ROCm `waves_per_eu in {1, 2, 4}` 寄存器控制与 CUDA `num_stages in {1, 2}` 流水线参数，并用 $O(N \cdot D^2)$ 平面到砖块（$4^3$）CSR 无锁 Gather 取代在低频球心（DC 原点）排队争抢的 `atomicAdd` Scatter。
+3. **固定基准脚本与校验摘要**：核心规格说明与评测脚本保持固定摘要，便于跨设备复测核对：
 
-| 锁定基石文件 | 工程与学术角色 | SHA-256 校验摘要 | 最终核验状态 |
+| 基准文件 | 作用 | SHA-256 摘要 | 状态 |
 |---|---|---|---|
-| `SPEC.md` | 频域几何、CTF 代数降维与厄米边界数学规约 | `5F6AE2E81EE062DF4F41460E4EBF95DD0517C899934F7938EC83C1A3A3CDBCEE` | 100% 完好未变 |
-| `cryo_bench_harness.py` | 独立伴随恒等式、24 姿态手性神谕与三维 FSC 裁判 | `746AA49B5557EF12256AE3F6024CCF1AA3E92BF278699DA1B50929B1B5872162` | 100% 完好未变 |
-| `01_probe_roofline.py` | 8 MiB 片上缓存 / 512 MiB 显存带宽与 GEMM 探针 | `A855E008844EA96BD3DC21196A32C1C058DB02540E150CB58712C096F52B0EEF` | 100% 完好未变 |
-| `HARDWARE_FACTS.md` | 本机 RX 9070 XT 硬件微架构实测基线档案 | `210911BF5469FF9E9887B09A143E83C25C3EAC7C77313C44D53DF46FD7CADE94` | 100% 完好未变 |
-| `hardware_probe.json` | 本机 RX 9070 XT 实测 Roofline 原始 JSON | `DED5E1A39787498BA8C006D78D70E6BAB95D75C369B7D2F2BA656EFE34750DA5` | 100% 完好未变 |
+| `SPEC.md` | 频域几何、CTF 二次型与厄米边界数学公式 | `5F6AE2E81EE062DF4F41460E4EBF95DD0517C899934F7938EC83C1A3A3CDBCEE` | 一致 |
+| `cryo_bench_harness.py` | 伴随内积、24 姿态手性恢复与三维 FSC 测试脚本 | `746AA49B5557EF12256AE3F6024CCF1AA3E92BF278699DA1B50929B1B5872162` | 一致 |
+| `01_probe_roofline.py` | 8 MiB 片上缓存 / 512 MiB 显存带宽与 GEMM 探针 | `A855E008844EA96BD3DC21196A32C1C058DB02540E150CB58712C096F52B0EEF` | 一致 |
+| `HARDWARE_FACTS.md` | 本机 RX 9070 XT 硬件基线记录 | `210911BF5469FF9E9887B09A143E83C25C3EAC7C77313C44D53DF46FD7CADE94` | 一致 |
+| `hardware_probe.json` | 本机 RX 9070 XT 实测 Roofline JSON | `DED5E1A39787498BA8C006D78D70E6BAB95D75C369B7D2F2BA656EFE34750DA5` | 一致 |
 
 ---
 
@@ -43,7 +43,7 @@
 
 ### 七卡（八套独立系统）× 五代架构裸金属 + 云端扩展横评（`APU 核显 -> 4 -> 32 -> 64 -> 72 -> 96 MiB` 缓存天梯）
 
-通过一键跨卡测速包在同一把 SHA-256 锁定物理裁判（`746AA49B...`）下的实测回传，评测矩阵已覆盖横跨两家厂商、五代 GPU 微架构的 **7 款代表性 GPU（8 套独立软硬件系统）**（原始 JSON 统一归档于 [`benchmarks/results/`](../benchmarks/results/)，完整 110 行明细见 [`benchmarks/MULTI_GPU_MATRIX.md`](../benchmarks/MULTI_GPU_MATRIX.md)）：
+通过一键跨卡测速包在同一固定基准脚本（`746AA49B...`）下的实测回传，评测矩阵已覆盖横跨两家厂商的 **8 款代表性 GPU（9 套独立软硬件系统）**（原始 JSON 统一归档于 [`benchmarks/results/`](../benchmarks/results/)，全部 8 卡 9 系统共 135 行明细见 [`benchmarks/results/MULTI_GPU_MATRIX.md`](../benchmarks/results/MULTI_GPU_MATRIX.md)）：
 
 | 显卡平台 | 微架构与计算单元 | 片上 L2/LLC | 实测 8 MiB 缓存带宽 | 实测 512 MiB 显存带宽 | 实测平均 / 峰值满载功耗 | `D=192` V2 E / M (ms) | `D=192` 每 `$1k` MSRP 吞吐 | GPU FP32 伴随误差 $\varepsilon_{\text{pair}}$ |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -58,7 +58,7 @@
 
 * **`Triton V2` 无锁 CSR Gather 在 `RTX 4090` 与 `RTX 5090 (cu132)` 生产级尺寸上的全面胜利**：在 $D \ge 192$ 区间，无锁砖块 Gather（`V2`）在 **RTX 4090**（$D=320$ M-step：`12.90 ms` vs `V1` `22.08 ms`，快 **1.71×**）与 **RTX 5090 `cu132`**（$D=320$ M-step：`9.57 ms` vs `V1` `15.12 ms`，快 **1.58×**；CUDA Graph 完整 $320^3$ E+M 仅 **`13.01 ms`**）上双双击败 `V1` 原子写 Scatter！同时对比两台 `RTX 5090` 揭示：升级至 **`CUDA 13.2 (cu132)`** 可将 Blackwell 上的 `_brick_gather_v2` M-step 直接提速 **33%–49%**！关于下一版本消除高端 N 卡 `Split-K` 悬崖的规划详见 [`ROADMAP.md`](ROADMAP.md)。
 
-* **16 GiB 桌面级双雄严谨对照（`RX 9070 XT` [`8 MiB L2 + 64 MiB IC`] vs `RTX 4080` [`64 MiB L2`]）**：两卡同为 16 GiB / 256-bit 显存（实测显存带宽 `546.35` vs `585.52 GB/s`）。经与 **Astra (`ultra`)** 联合代码级审计确认：在融合 E-step 上，`$599` 的 RX 9070 XT 全五档领先 `$1,199` 的 RTX 4080 达 **1.43×–1.90×**（除 RDNA 4 Wave32 访存效率外，76 SM 的 4080 触发了 `T=128 < 2*SM` 的 Split-K 分支产生原子累加，而 32 WGP 的 9070 XT 走无原子写的 `(16,32,32)` 大分块路径，操作数复用高 4 倍）；在 M-step 上，NVIDIA Ada 凭借 L2 级硬件 `atomicAdd` 在中小尺寸令 `triton_v1` 占优（$D=192$ `5.76 ms` vs `9.89 ms`），到 $D=320$ 两卡 M-step 逼近持平（4080 `V1` `27.88 ms` vs 9070 XT `V2` `28.41 ms`），最终 **`RX 9070 XT V2` 凭借 E-step 优势以 `35.19 ms` 赢下 $D=320$ 完整 E+M 迭代（胜过 4080 最优 `40.01 ms` Eager / `38.87 ms` Graph，且首发价仅一半）**！
+* **16 GiB 桌面级双卡对照（`RX 9070 XT` [`8 MiB L2 + 64 MiB IC`] vs `RTX 4080` [`64 MiB L2`]）**：两卡同为 16 GiB / 256-bit 显存（实测显存带宽 `546.35` vs `585.52 GB/s`）。经源码级分块核查确认：在融合 E-step 上，`$599` 的 RX 9070 XT 全五档领先 `$1,199` 的 RTX 4080 达 **1.43×–1.90×**（除 RDNA 4 Wave32 访存效率外，76 SM 的 4080 触发了 `T=128 < 2*SM` 的 Split-K 分支产生原子累加，而 32 WGP 的 9070 XT 走无原子写的 `(16,32,32)` 大分块路径，操作数复用高 4 倍）；在 M-step 上，NVIDIA Ada 凭借 L2 级硬件 `atomicAdd` 在中小尺寸令 `triton_v1` 占优（$D=192$ `5.76 ms` vs `9.89 ms`），到 $D=320$ 两卡 M-step 逼近持平（4080 `V1` `27.88 ms` vs 9070 XT `V2` `28.41 ms`），最终 **`RX 9070 XT V2` 凭借 E-step 优势以 `35.19 ms` 赢下 $D=320$ 完整 E+M 迭代（胜过 4080 最优 `40.01 ms` Eager / `38.87 ms` Graph，且首发价仅一半）**！
 * **轻薄本核显破圈实测（`AMD Radeon 780M`，RDNA 3 `gfx1103` APU 集显）**：在无独立显卡的轻薄本共享内存核显上，同一套 `TritonCryoEM V2` 零源码修改一次跑通 $D=64\dots 320$ 全五档（100% 姿态恢复率，$D=320$ 峰值共享内存仅 **`1.99 GiB`**），在 $D=192\dots 320$ 上**端到端总速度反超数据中心 Tesla T4 手写 CUDA C++ (`torch-projectors`) 达 `3.16×–3.63×`**（其中 E-step 快 **17.3×–21.2×**，$D=320$ M-step 亦以 `295.05 ms` 反超 T4 CUDA C++ 的 `327.78 ms`）！
 * **纯粹片上缓存对照实验（`RTX 4060 Ti` vs `Tesla T4`）**：128-bit 位宽的 RTX 4060 Ti 实测显存带宽（`248.92 GB/s`）与 Tesla T4（`243.27 GB/s`）几乎 **1:1 相等（仅 1.02×）**，但凭借 **32 MiB L2** 在 $D=128 / 192$ 三维半体查表上跑出 T4 的 **`3.52× / 5.50×`** 超线性加速；同时凭借 V2 对四维中间切片 `-98.1%` 的显存压缩，**仅 8 GiB 显存的 4060 Ti 亦可无压力跑穿 $D=320$（原未融合方案需 `25.16 GiB` 直接爆显存）**！
 * **消费级硬件民主化性价比标杆（`RX 9070 XT` vs `RTX 5090`）**：在主流 $D=192$ 下，`$599` 的 RX 9070 XT 以 **30% 的首发价格（不到四分之一的现货价）** 达成了卡皇 RTX 5090 **56.1% 的绝对迭代吞吐率**（`82.3` vs `146.8 iter/s`），**每 `$1,000` 硬件预算吞吐性价比高达 RTX 5090 的 `1.87×`**（`137.4` vs `73.4 iter/s/$1k`）。
@@ -142,7 +142,7 @@
 
 ## 五、 Phase 3 —— EMPIAR-10028 真实 80S 核糖体金标准双半图验证
 
-为跨越纯合成几何体的局限，我们在本机 RX 9070 XT 上使用 **EMPIAR-10028**（恶性疟原虫 *Plasmodium falciparum* 80S 核糖体，`Particles/MRC_1901/001..017_particles_shiny_nb50_new.mrcs`，300 kV，$C_s = 2.0\text{ mm}$）的 **1,578 张真实挑颗粒图像**（从 $360^2$ `1.34 Å/px` 经精确中心傅里叶裁剪至 $D=192$，`apix = 2.5125 Å/px`，Nyquist `5.025 Å`，三维复数半体 `27.28 MiB` 100% 驻留 64 MiB Infinity Cache），全程开启 **`HAS_SHIFTS=True`** 完成金标准双半集局部 $SO(3)$ 角度精修与三维重构（`benchmarks/validate_empiar10028_ribosome.py`）。
+为跨越纯合成几何体的局限，我们在本机 RX 9070 XT 上使用 **EMPIAR-10028**（恶性疟原虫 *Plasmodium falciparum* 80S 核糖体，`Particles/MRC_1901/001..017_particles_shiny_nb50_new.mrcs`，300 kV，$C_s = 2.0\text{ mm}$）的 **1,578 张真实挑颗粒图像**（从 $360^2$ `1.34 Å/px` 经精确中心傅里叶裁剪至 $D=192$，`apix = 2.5125 Å/px`，Nyquist `5.025 Å`，三维复数半体 `27.28 MiB` 100% 驻留 64 MiB Infinity Cache），全程开启 **`HAS_SHIFTS=True`** 完成金标准双半集局部 $SO(3)$ 角度精修与三维重构（`benchmarks/cryoem/validate_empiar10028_ribosome.py`）。
 
 | 结构生物学验证指标 | RX 9070 XT 实测结果 | 生物学与算法意义 |
 |---|---|---|
@@ -166,12 +166,12 @@
 
 ---
 
-## 六、 论文级主图清单（300 DPI PNG + 矢量 PDF）
+## 六、 图表清单（300 DPI PNG）
 
-所有主图均遵循统一的 `dopely_retro_blues` 学术色卡规范（`figures/article_style.triton_cryoem.v1.json`），可通过 `python benchmarks/generate_paper_figures.py` 与 `python benchmarks/run_coot_refinement_and_atomic_figure.py` 一键重现：
+所有主图均使用统一色卡配置（`figures/article_style.triton_cryoem.v1.json`），可通过 `python benchmarks/plotting/generate_paper_figures.py` 与 `python benchmarks/cryoem/run_coot_refinement_and_atomic_figure.py` 生成：
 
-1. **`figures/fig1_overview_and_80S_ribosome.png`（Figure 1 总览架构与子集闭环验证）**：SHA-256 验证隔离双智能体与跨平台 Triton 编译架构图、RX 9070 XT 重建 **EMPIAR-10028 80S 核糖体**（$D=192$ 子集，`50 Å` 比例尺）与共同相机 Half-A/B 对照图，以及 $\text{FSC}_{0.143} = 7.23\text{ Å}$ 与三轮局部 $SO(3)$ 收敛曲线。
-2. **`figures/fig_workflow_comparison.png`（Figure 2 算法流程直观对比图）**：直观对比传统模块化四维切片显存落盘 + DC 原子锁排队管线，与 TritonCryoEM 零落盘 Morton 流式融合 + 无锁 $4^3$ CSR 砖块 Gather 管线。
+1. **`figures/fig1_overview_and_80S_ribosome.png`（Figure 1 总览与子集验证）**：跨平台 Triton 编译流程、RX 9070 XT 重建 **EMPIAR-10028 80S 核糖体**（$D=192$ 子集，`50 Å` 比例尺）、Half-A/B 半图对照，以及 $\text{FSC}_{0.143} = 7.23\text{ Å}$ 与三轮局部 $SO(3)$ 收敛曲线。
+2. **`figures/fig_workflow_comparison.png`（Figure 2 算法流程直观对比图）**：对比传统四维切片显存落盘 + DC 原子锁排队管线，与紧凑 Morton 切片打包分块打分 + 无锁 $4^3$ CSR 砖块 Gather 管线。
 3. **`figures/fig2_cross_vendor_bridge_and_roofline.png`（Figure 3 跨阵营吞吐桥接、带宽层级与性价比）**：同屏对比多代 N/A 显卡在 E-step 和 M-step 上的吞吐率、实测 8 MiB 缓存 / 512 MiB 显存拷贝带宽层级以及每 `$1,000` 硬件预算性价比。
 4. **`figures/fig3_infinity_cache_phase_transition.png`（Figure 4 多级缓存容量缩放曲线与工作显存压缩）**：展示 `4–96 MiB` L2 / Infinity Cache 跨盒尺寸加速曲线及四维切片中间显存消除收益。
 5. **`figures/fig4_full94k_80S_atomic_fit_and_guinier.png`（Figure 5 全集 9.37 万颗粒 `3.35 Å` 原子模型嵌合与 Guinier 自动锐化）**：全集原生 $D=360$ 重建表面（`FSC_true = 3.35 Å`，`B_auto = -139.7 Å²`，E+M 纯算子 `21.62 s`）、**PDB 3J79** rRNA 碱基对氢键阶梯、**Coot 1.3.3** 实空间精修 `Phe50`/`Trp51` 芳香环特写与对齐 **EMD-2660** 外部 FSC 曲线。

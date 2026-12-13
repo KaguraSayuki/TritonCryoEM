@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import torch
 
-import triton_cryoem_kernels as _impl
-from triton_cryoem_kernels import (
+from . import _kernels_impl as _impl
+from ._kernels_impl import (
     IS_HIP,
     make_autotune_configs,
     triton_estep_pose_search,
@@ -19,7 +19,7 @@ from triton_cryoem_kernels import (
     triton_project_v2,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 
 def wiener_reconstruct_3d(

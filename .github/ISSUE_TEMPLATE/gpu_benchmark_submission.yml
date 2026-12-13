@@ -9,8 +9,8 @@ body:
         Thank you for contributing hardware Roofline & Cryo-EM E-M benchmark telemetry to **TritonCryoEM**!
         感谢协助 **TritonCryoEM** 采集不同微架构（片上 L2 / Infinity Cache 容量相变与实测功耗）的科研算子基准数据！
 
-        1. Download **`TritonCryoEM_Friend_Bench_v0.1.0.zip`** from [Releases](../../releases/latest) (or clone `friend_benchmark_kit/`).
-        2. Run **`一键测试显卡性能_Windows.bat`** (Windows) or **`bash run_friend_benchmark.sh`** (Linux / WSL2).
+        1. Download **`TritonCryoEM_Friend_Bench_v0.2.1.zip`** from [Releases](../../releases/latest) (or clone the repo and open `friend_benchmark_kit/`).
+        2. Run **`Run_Benchmark_Windows.bat`** (Windows) or **`bash friend_benchmark_kit/run_friend_benchmark.sh`** (Linux / WSL2).
         3. Drag and drop the generated **`results_out/回传结果包_<GPU>_<TIMESTAMP>.zip`** (~40 KB) below!
 
   - type: input

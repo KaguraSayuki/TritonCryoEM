@@ -9,6 +9,8 @@ Supports two official RELION workflows with zero C++ compilation of RELION:
    `D2`, `C4`, `C2`, `C1`) or full symmetry expansion (`Cn`, `Dn`, `T`, `I1`, `I2`), and writes
    unfiltered Gold-Standard half-maps (`run_half1/2_class001_unfil.mrc`), postprocessed map
    (`run_class001.mrc`), `run_data.star`, `RELION_OUTPUT_NODES.star`, and `RELION_JOB_EXIT_SUCCESS`.
+   `--mode abinitio` instead estimates an initial map and particle poses without a reference
+   or input pose priors, writing `run_class001.mrc` and `run_data.star` for later refinement.
 2. Mode B — Official `RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE` Hook:
    `triton-cryoem-relion <run_itXXX_halfY_classZZZ_external_reconstruct.star>`
    Executes direct Bayesian Wiener Fourier inversion and radial `sinc^2` gridding correction.
@@ -17,7 +19,9 @@ Supports two official RELION workflows with zero C++ compilation of RELION:
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 import hashlib
 import json
 import math
@@ -33,6 +37,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .distributed import DevicePool
 from .symmetry import (
     build_point_group,
     is_exact_cubic_lattice_group,
@@ -419,9 +424,23 @@ def _check_supported_metadata(meta: dict) -> None:
 
 
 class Particles:
-    def __init__(self, path):
+    def __init__(self, path, *, ignore_pose_priors: bool = False, require_halfsets: bool = True):
         self.path = Path(path)
         self.blocks = read_star(path)
+        self.pose_priors_ignored = bool(ignore_pose_priors)
+        if ignore_pose_priors:
+            # Remove, rather than parse, pose metadata: even malformed or conflicting
+            # priors must not affect a reference-free initial reconstruction or its output.
+            for block in self.blocks:
+                for key in list(block.values):
+                    if key.startswith(("_rlnAngle", "_rlnOrigin")):
+                        del block.values[key]
+                for loop in block.loops:
+                    pose_keys = [key for key in loop.columns if key.startswith(("_rlnAngle", "_rlnOrigin"))]
+                    loop.columns[:] = [key for key in loop.columns if key not in pose_keys]
+                    for row in loop.rows:
+                        for key in pose_keys:
+                            row.pop(key, None)
         candidates = [
             (block, loop)
             for block in self.blocks
@@ -473,31 +492,35 @@ class Particles:
                 raise ValueError("Pixel size must be positive")
             pixels.append(pixel)
 
-            rotations.append(
-                euler_zyz_to_triton_R(
-                    number(meta, "_rlnAngleRot"),
-                    number(meta, "_rlnAngleTilt"),
-                    number(meta, "_rlnAnglePsi"),
-                )
-            )
-            has_angstrom = any(key in meta for key in ("_rlnOriginXAngst", "_rlnOriginYAngst"))
-            has_pixels = any(key in meta for key in ("_rlnOriginX", "_rlnOriginY"))
-            if has_angstrom:
-                shift = relion_origins_to_shifts(
-                    number(meta, "_rlnOriginXAngst"),
-                    number(meta, "_rlnOriginYAngst"),
-                    pixel,
-                    angstrom=True,
-                )
-                if has_pixels:
-                    old = relion_origins_to_shifts(number(meta, "_rlnOriginX"), number(meta, "_rlnOriginY"))
-                    if not np.allclose(old, shift, atol=1e-4, rtol=0):
-                        raise ValueError("Pixel and angstrom origins disagree")
-            elif has_pixels:
-                shift = relion_origins_to_shifts(number(meta, "_rlnOriginX"), number(meta, "_rlnOriginY"))
+            if ignore_pose_priors:
+                rotations.append(np.eye(3))
+                shifts.append(np.zeros(2))
             else:
-                shift = np.zeros(2)
-            shifts.append(shift)
+                rotations.append(
+                    euler_zyz_to_triton_R(
+                        number(meta, "_rlnAngleRot"),
+                        number(meta, "_rlnAngleTilt"),
+                        number(meta, "_rlnAnglePsi"),
+                    )
+                )
+                has_angstrom = any(key in meta for key in ("_rlnOriginXAngst", "_rlnOriginYAngst"))
+                has_pixels = any(key in meta for key in ("_rlnOriginX", "_rlnOriginY"))
+                if has_angstrom:
+                    shift = relion_origins_to_shifts(
+                        number(meta, "_rlnOriginXAngst"),
+                        number(meta, "_rlnOriginYAngst"),
+                        pixel,
+                        angstrom=True,
+                    )
+                    if has_pixels:
+                        old = relion_origins_to_shifts(number(meta, "_rlnOriginX"), number(meta, "_rlnOriginY"))
+                        if not np.allclose(old, shift, atol=1e-4, rtol=0):
+                            raise ValueError("Pixel and angstrom origins disagree")
+                elif has_pixels:
+                    shift = relion_origins_to_shifts(number(meta, "_rlnOriginX"), number(meta, "_rlnOriginY"))
+                else:
+                    shift = np.zeros(2)
+                shifts.append(shift)
 
             ctf = [
                 number(meta, "_rlnDefocusU"),
@@ -559,7 +582,7 @@ class Particles:
                 set(self.identities),
                 key=lambda identity: hashlib.sha256(repr(identity).encode("utf-8")).digest(),
             )
-            if len(unique) < 2:
+            if require_halfsets and len(unique) < 2:
                 raise ValueError("Need two distinct particles for two halves")
             assignment = {identity: 1 + i % 2 for i, identity in enumerate(unique)}
             self.half = np.array([assignment[x] for x in self.identities], dtype=np.int8)
@@ -573,10 +596,14 @@ class Particles:
                     raise ValueError("Duplicate particle occurs in both halves")
                 seen[identity] = half
 
-        if set(self.half.tolist()) != {1, 2}:
+        if require_halfsets and set(self.half.tolist()) != {1, 2}:
             raise ValueError("Both half-sets must be nonempty")
 
-    def batches(self, half: int, batch_size: int, device: torch.device, invert_contrast: bool, abort=None):
+    def batches(self, half: int, batch_size: int, device: torch.device, invert_contrast: bool, abort=None,
+                *, shard_index: int = 0, num_shards: int = 1):
+        # Partition whole native batches after filtering the half-set. Keeping
+        # these boundaries preserves the single-device FP32 kernel reductions.
+        batch_index = 0
         for (stack, size, pixel), entries in self.groups.items():
             entries = [entry for entry in entries if self.half[entry[0]] == half]
             if not entries:
@@ -587,6 +614,10 @@ class Particles:
                     if images.ndim == 2:
                         images = images[None]
                     for start in range(0, len(entries), batch_size):
+                        owner = batch_index % num_shards
+                        batch_index += 1
+                        if owner != shard_index:
+                            continue
                         if abort is not None and abort.exists():
                             raise KeyboardInterrupt("RELION requested abort")
                         chunk = entries[start : start + batch_size]
@@ -662,8 +693,24 @@ def compact_disk(size: int, radius: int, device: torch.device):
     return flat, xx.flatten()[flat].contiguous(), yy.flatten()[flat].contiguous()
 
 
-def accumulate_half(batches, padded_size: int, output_pixel: float, symmetry: np.ndarray, device: torch.device):
-    from triton_cryoem_kernels import triton_mstep_backproject_v1, triton_mstep_backproject_v2
+def _worker_rotation_product(left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
+    # These matrices are only 3x3. An explicit contraction avoids retaining a
+    # large cuBLAS/hipBLAS workspace for every transient DevicePool stream.
+    return (left[..., :, :, None] * right[..., None, :, :]).sum(dim=-2)
+
+
+def accumulate_half(batches, padded_size: int, output_pixel: float, symmetry: np.ndarray, device: torch.device,
+                    *, concurrent: bool = False):
+    if device.type == "cpu":
+        from .distributed import _cpu_backproject
+        backproject_v1 = backproject_v2 = _cpu_backproject
+    else:
+        from ._kernels_impl import triton_mstep_backproject_v1, triton_mstep_backproject_v2
+        backproject_v1, backproject_v2 = triton_mstep_backproject_v1, triton_mstep_backproject_v2
+        if concurrent:
+            from .distributed import _native_call
+            backproject_v1 = partial(_native_call, backproject_v1)
+            backproject_v2 = partial(_native_call, backproject_v2)
 
     p = padded_size
     shape = (p, p, p // 2 + 1)
@@ -686,8 +733,9 @@ def accumulate_half(batches, padded_size: int, output_pixel: float, symmetry: np
         if unit_grid:
             # Fast V2 lock-free CSR Brick-Gather path!
             for G in active_group:
-                R_g = (G[None] @ R).contiguous()
-                gn, gd = triton_mstep_backproject_v2(
+                R_g = (_worker_rotation_product(G, R) if concurrent and device.type == "cuda"
+                       else G[None] @ R).contiguous()
+                gn, gd = backproject_v2(
                     Y,
                     R_g,
                     C.contiguous(),
@@ -719,8 +767,10 @@ def accumulate_half(batches, padded_size: int, output_pixel: float, symmetry: np
             effective_ctf[:, 6] = d * a / p
 
             for G in active_group:
-                scaled_R = (coordinate_scale * (G[None] @ R)).contiguous()
-                gn, gd = triton_mstep_backproject_v1(
+                R_g = (_worker_rotation_product(G, R) if concurrent and device.type == "cuda"
+                       else G[None] @ R)
+                scaled_R = (coordinate_scale * R_g).contiguous()
+                gn, gd = backproject_v1(
                     grid,
                     scaled_R,
                     effective_ctf.contiguous(),
@@ -764,6 +814,8 @@ def refine_stage(
     angle_step: float,
     shift_step_A: float,
     defocus_polish: bool,
+    *,
+    concurrent: bool = False,
 ) -> None:
     from .refinement_v2 import (
         build_bcc_so3_cone_grid,
@@ -773,6 +825,15 @@ def refine_stage(
     )
 
     device, p = reference.device, reference.shape[0]
+    if device.type == "cpu":
+        from .distributed import _cpu_local_cone, _cpu_refine_defocus
+        score_cone, score_defocus = _cpu_local_cone, _cpu_refine_defocus
+    else:
+        score_cone, score_defocus = triton_estep_local_cone, triton_refine_defocus_1d
+        if concurrent:
+            from .distributed import _native_call
+            score_cone = partial(_native_call, score_cone)
+            score_defocus = partial(_native_call, score_defocus)
     cone, _ = build_bcc_so3_cone_grid(angle_step, 2.0 * angle_step, device=device)
     for batch in batches():
         Y, R, S, C = (batch[k] for k in ("Y", "R", "S", "C"))
@@ -789,7 +850,7 @@ def refine_stage(
         weights[(kx == 0) & (ky == 0)] = 0.0
         scale = p * output_pixel / (d * a)
 
-        scores = triton_estep_local_cone(
+        scores = score_cone(
             reference,
             compact,
             (scale * R).contiguous(),
@@ -807,12 +868,14 @@ def refine_stage(
         best = scores.flatten(1).argmin(dim=1)
         rotation_id = torch.div(best, len(shifts), rounding_mode="floor")
         shift_id = best.remainder(len(shifts))
-        R = torch.bmm(R, cone[rotation_id]).contiguous()
+        selected_cone = cone[rotation_id]
+        R = (_worker_rotation_product(R, selected_cone) if concurrent and device.type == "cuda"
+             else torch.bmm(R, selected_cone)).contiguous()
         S = (S + shifts[shift_id]).contiguous()
 
         if defocus_polish:
             delta_grid = torch.tensor([-200, -100, 0, 100, 200], dtype=torch.float32, device=device)
-            scores_df = triton_refine_defocus_1d(
+            scores_df = score_defocus(
                 reference,
                 compact,
                 (scale * R).contiguous(),
@@ -1083,23 +1146,204 @@ def run_external_reconstruct(path, device) -> Path:
 # ---------------------------------------------------------------------------
 # RELION Pipeline Output Nodes & CLI Entry Point
 # ---------------------------------------------------------------------------
-def write_output_nodes(directory) -> None:
+def write_output_nodes(directory, *, include_halfmaps: bool = True) -> None:
     directory = Path(directory)
     entries = [
         ("run_data.star", "ParticleGroupMetadata.star.relion", "3"),
         ("run_class001.mrc", "DensityMap.mrc", "6"),
-        ("run_half1_class001_unfil.mrc", "DensityMap.mrc.halfmap", "10"),
-        ("run_half2_class001_unfil.mrc", "DensityMap.mrc.halfmap", "10"),
     ]
+    if include_halfmaps:
+        entries.extend(
+            (f"run_half{half}_class001_unfil.mrc", "DensityMap.mrc.halfmap", "10")
+            for half in (1, 2)
+        )
     columns = ["_rlnPipeLineNodeName", "_rlnPipeLineNodeTypeLabel", "_rlnPipeLineNodeType"]
     rows = [dict(zip(columns, ((directory / name).as_posix(), label, code))) for name, label, code in entries]
     write_star(directory / "RELION_OUTPUT_NODES.star", [Block("output_nodes", loops=[Loop(columns, rows)])])
 
 
+def abinitio_particle_loader(particles, box_size, device, invert_contrast, abort=None):
+    """Return an indexed, bounded-memory Fourier loader and its physical sampling.
+
+    A Fourier crop preserves the physical field of view. Optics groups may have
+    different native sampling, but must describe the same physical box width.
+    No particle angle or origin enters this image-only preprocessing path.
+    """
+    native_sizes = np.asarray(particles.sizes, dtype=np.int64)
+    field_of_view = native_sizes * particles.pixels
+    if not np.allclose(field_of_view, field_of_view[0], rtol=1e-5, atol=1e-4):
+        raise ValueError("Ab-initio particles must have a common physical box width (image size times pixel size)")
+    if box_size == 0:
+        box_size = min(32, int(native_sizes.min()))
+    if box_size < 8 or box_size % 2 or box_size > native_sizes.min():
+        raise ValueError("Ab-initio box size must be even, at least 8, and no larger than any native particle box")
+    pixel_size = float(field_of_view[0] / box_size)
+    ctf_params = torch.from_numpy(particles.C.copy())
+    ctf_params[:, 6] = pixel_size
+    device = torch.device(device)
+
+    def load(indices, coords):
+        if abort is not None and abort.exists():
+            raise KeyboardInterrupt("RELION requested abort")
+        ids = torch.as_tensor(indices, device="cpu", dtype=torch.int64).numpy()
+        coordinates = torch.as_tensor(coords, device="cpu")
+        if ids.ndim != 1 or np.any(ids < 0) or np.any(ids >= len(particles.rows)):
+            raise ValueError("Invalid ab-initio particle indices")
+        if (
+            coordinates.ndim != 2
+            or coordinates.shape[1] != 2
+            or not torch.isfinite(coordinates).all()
+            or not torch.equal(coordinates, coordinates.round())
+        ):
+            raise ValueError("Ab-initio coordinates must be integer Fourier pixels [K, 2]")
+        coordinates = coordinates.to(torch.int64)
+        if (
+            torch.any(coordinates[:, 0] < 0)
+            or torch.any(coordinates[:, 0] >= box_size // 2)
+            or torch.any(coordinates[:, 1].abs() >= box_size // 2)
+        ):
+            raise ValueError("Ab-initio coordinates exceed the cropped rFFT grid")
+        spectra = torch.empty((len(ids), len(coordinates)), dtype=torch.complex64, device=device)
+        grouped = {}
+        for position, row_id in enumerate(ids.tolist()):
+            stack, image_id = particles.identities[row_id]
+            grouped.setdefault((stack, int(native_sizes[row_id])), []).append((position, row_id, image_id))
+        for (stack, native_size), entries in grouped.items():
+            if abort is not None and abort.exists():
+                raise KeyboardInterrupt("RELION requested abort")
+            positions, row_ids, image_ids = (list(values) for values in zip(*entries))
+            try:
+                with mrcfile.mmap(stack, permissive=False) as handle:
+                    images = handle.data if handle.data.ndim == 3 else handle.data[None]
+                    raw = np.array(images[image_ids], dtype=np.float32, copy=True)
+                if not np.isfinite(raw).all():
+                    raise ValueError(f"{stack}: nonfinite particle")
+                raw /= particles.norms[row_ids, None, None]
+                if invert_contrast:
+                    raw *= -1.0
+                image = torch.as_tensor(raw, device=device)
+                spectrum = torch.fft.rfft2(torch.fft.ifftshift(image, dim=(-2, -1)))
+                rows = coordinates[:, 1].remainder(native_size).to(device)
+                columns = coordinates[:, 0].to(device)
+                spectra[torch.as_tensor(positions, device=device)] = (
+                    spectrum[:, rows, columns] * ((box_size / native_size) ** 2)
+                ).to(torch.complex64)
+            finally:
+                _evict_page_cache(Path(stack))
+        return spectra.contiguous()
+
+    return load, ctf_params, box_size, pixel_size
+
+
+def resolve_devices(devices: str | None, device: str) -> tuple[torch.device, ...]:
+    """Resolve the workstation list; an omitted list retains --device."""
+    if devices is None:
+        names = [device]
+    elif devices.strip().lower() == "auto":
+        names = [f"cuda:{i}" for i in range(torch.cuda.device_count())] or ["cpu"]
+    else:
+        names = [name.strip() for name in devices.split(",")]
+        if not all(names):
+            raise ValueError("--devices must be auto or a nonempty comma-separated device list")
+    resolved = tuple(torch.device(name) for name in names)
+    if any(d.type not in ("cpu", "cuda") for d in resolved):
+        raise ValueError("--devices supports CPU and CUDA/HIP devices")
+    return resolved
+
+
+def run_abinitio_job(args, unknown, device, output, abort, devices=None):
+    from .ab_initio import AbInitioConfig, fourier_coordinates, run_ab_initio_reconstruction
+
+    if args.in_3dref:
+        raise ValueError("--mode abinitio does not accept --in_3dref; initial reconstruction uses no reference")
+    if args.defocus_polish:
+        raise ValueError("--defocus_polish is only supported by --mode refine")
+    if args.oversample != 1.0:
+        raise ValueError("--oversample is not used by --mode abinitio; select --abinitio_box_size instead")
+    if (
+        args.abinitio_global_rotations < 1
+        or args.abinitio_top_b < 1
+        or args.abinitio_rotation_chunk_size < 1
+        or args.abinitio_shift_range < 0
+        or args.abinitio_seed < 0
+        or not math.isfinite(args.abinitio_shift_step)
+        or args.abinitio_shift_step <= 0
+    ):
+        raise ValueError("Invalid ab-initio orientation count, top-B, chunk size, translation grid, or seed")
+    hypothesis_count = args.abinitio_global_rotations * (2 * args.abinitio_shift_range + 1) ** 2
+    if args.abinitio_top_b > hypothesis_count:
+        raise ValueError("Ab-initio top-B exceeds the number of orientation/shift candidates")
+    particles = Particles(args.in_parts, ignore_pose_priors=True, require_halfsets=False)
+    loader, ctf_params, size, output_pixel = abinitio_particle_loader(
+        particles, args.abinitio_box_size, device, bool(args.invert_contrast), abort
+    )
+    config = AbInitioConfig(
+        box_size=size,
+        iterations=args.iterations,
+        batch_size=args.batch_size,
+        n_global_rotations=args.abinitio_global_rotations,
+        top_b=args.abinitio_top_b,
+        symmetry=args.sym,
+        seed=args.abinitio_seed,
+        device=str(device),
+        devices=None if devices is None else tuple(str(d) for d in devices),
+        backend="auto",
+        rotation_chunk_size=args.abinitio_rotation_chunk_size,
+        global_shift_half_width=args.abinitio_shift_range,
+        global_shift_step_px=args.abinitio_shift_step,
+    )
+
+    def progress(record):
+        if abort.exists():
+            raise KeyboardInterrupt("RELION requested abort")
+        print("Ab-initio update: " + json.dumps(record, allow_nan=False), flush=True)
+
+    with torch.cuda.device(device) if device.type == "cuda" else nullcontext(), torch.no_grad():
+        result = run_ab_initio_reconstruction(
+            None,
+            fourier_coordinates(size),
+            ctf_params,
+            config=config,
+            particle_loader=loader,
+            n_particles=len(particles.rows),
+            callback=progress,
+        )
+    particles.R[:] = result.rotations.detach().cpu().numpy()
+    # The optimizer reports shifts in coarse-map pixels; STAR origins describe
+    # each original image, whose native pixel size must be restored here.
+    particles.S[:] = result.shifts.detach().cpu().numpy() * (output_pixel / particles.pixels[:, None])
+    blocks = particles.updated_blocks()
+    summary = {
+        "mode": "abinitio",
+        "devices": [str(d) for d in devices] if devices is not None else [str(device)],
+        "symmetry": args.sym.upper(),
+        "pixel_size_A": output_pixel,
+        "output_size": size,
+        "particle_count": len(particles.rows),
+        "seed": args.abinitio_seed,
+        "input_pose_priors_ignored": True,
+        "reference_map_used": False,
+        "independent_half_processing": False,
+        "gold_standard_provenance_certified": False,
+        "invert_relion_particle_contrast": bool(args.invert_contrast),
+        "unhandled_external_arguments": unknown,
+        "trajectory": result.trajectory,
+        "diagnostics": result.diagnostics,
+    }
+    summary_text = json.dumps(summary, indent=2, allow_nan=False) + "\n"
+    write_mrc(output / "run_class001.mrc", result.volume_real.detach().cpu().numpy(), output_pixel)
+    write_star(output / "run_data.star", blocks)
+    atomic_text(output / "abinitio_summary.json", summary_text)
+    write_output_nodes(output, include_halfmaps=False)
+
+
 def run_job(args, unknown) -> None:
-    device = torch.device(args.device)
-    if device.type != "cuda" or not torch.cuda.is_available():
-        raise RuntimeError("Mode A requires a working CUDA/HIP Triton GPU device")
+    devices = resolve_devices(getattr(args, "devices", None), args.device)
+    for target in devices:
+        if target.type == "cuda" and (not torch.cuda.is_available()
+                                     or target.index is not None and target.index >= torch.cuda.device_count()):
+            raise RuntimeError(f"Requested CUDA/HIP device is unavailable: {target}")
+    device = devices[0]
     if (
         args.batch_size < 1
         or args.j < 1
@@ -1113,6 +1357,10 @@ def run_job(args, unknown) -> None:
     output.mkdir(parents=True, exist_ok=True)
     abort = output / "RELION_JOB_ABORT_NOW"
 
+    if args.mode == "abinitio":
+        run_abinitio_job(args, unknown, device, output, abort, devices)
+        return
+
     particles = Particles(args.in_parts)
     output_pixel = float(particles.pixels.min())
     size = even_ceil(max(d * a for d, a in zip(particles.sizes, particles.pixels)) / output_pixel)
@@ -1125,13 +1373,39 @@ def run_job(args, unknown) -> None:
         raise ValueError("Local search steps must be nonnegative")
 
     halves = []
-    with torch.cuda.device(device), torch.no_grad():
+    device_context = torch.cuda.device(device) if device.type == "cuda" else nullcontext()
+    pool_context = DevicePool(devices) if len(devices) > 1 else nullcontext()
+    with device_context, torch.no_grad(), pool_context as pool:
+        if pool is not None:
+            device = pool.leader
         for half in (1, 2):
-            def batches():
-                return particles.batches(half, args.batch_size, device, bool(args.invert_contrast), abort)
+            def batches(shard_index=0, worker_device=device):
+                return particles.batches(
+                    half, args.batch_size, worker_device, bool(args.invert_contrast), abort,
+                    shard_index=shard_index, num_shards=len(pool) if pool is not None else 1,
+                )
+
+            def accumulate():
+                if pool is None:
+                    return accumulate_half(batches, padded, output_pixel, symmetry, device)
+
+                def worker(rank, worker_device):
+                    return accumulate_half(
+                        partial(batches, rank, worker_device), padded, output_pixel,
+                        symmetry, worker_device, concurrent=True,
+                    )
+
+                # Only this half's batches contribute to this reduction. The
+                # next half receives new accumulators and its own reference.
+                parts = pool.map(worker)
+                numerator, denominator = parts[0]
+                for other_num, other_den in parts[1:]:
+                    numerator.add_(other_num.to(device))
+                    denominator.add_(other_den.to(device))
+                return numerator, denominator
 
             print(f"Reconstructing half {half}", flush=True)
-            numerator, denominator = accumulate_half(batches, padded, output_pixel, symmetry, device)
+            numerator, denominator = accumulate()
             if args.mode == "refine":
                 reference = refinement_reference(numerator, denominator)
                 if args.in_3dref:
@@ -1139,17 +1413,24 @@ def run_job(args, unknown) -> None:
                 for stage, resolution in enumerate(schedule):
                     for iteration in range(args.iterations):
                         print(f"Half {half}, stage {stage + 1}, iteration {iteration + 1}", flush=True)
-                        refine_stage(
-                            batches,
-                            particles,
-                            reference,
-                            output_pixel,
-                            resolution,
-                            args.angle_step / (2 ** stage),
-                            args.shift_step / (2 ** stage),
-                            bool(args.defocus_polish),
-                        )
-                        numerator, denominator = accumulate_half(batches, padded, output_pixel, symmetry, device)
+                        options = (output_pixel, resolution, args.angle_step / (2 ** stage),
+                                   args.shift_step / (2 ** stage), bool(args.defocus_polish))
+                        if pool is None:
+                            refine_stage(batches, particles, reference, *options)
+                        else:
+                            # Cross-device reads must wait for the leader's
+                            # reference construction, including its native FFTs.
+                            if reference.is_cuda:
+                                torch.cuda.synchronize(reference.device)
+
+                            def refine_worker(rank, worker_device):
+                                refine_stage(
+                                    partial(batches, rank, worker_device), particles,
+                                    reference.to(worker_device), *options, concurrent=True,
+                                )
+
+                            pool.map(refine_worker)
+                        numerator, denominator = accumulate()
                         reference = refinement_reference(numerator, denominator)
                 del reference
 
@@ -1163,6 +1444,7 @@ def run_job(args, unknown) -> None:
     summary.update(
         {
             "mode": args.mode,
+            "devices": [str(d) for d in devices],
             "symmetry": args.sym.upper(),
             "cubic_lattice_symmetry_collapse": bool(
                 len(symmetry) > 1 and is_exact_cubic_lattice_group(torch.from_numpy(symmetry))
@@ -1192,19 +1474,27 @@ def main(argv=None) -> int:
     parser.add_argument("--o")
     parser.add_argument("--in_parts")
     parser.add_argument("--in_3dref")
-    parser.add_argument("--mode", choices=("refine", "reconstruct"), default="reconstruct")
+    parser.add_argument("--mode", choices=("refine", "reconstruct", "abinitio"), default="reconstruct")
     parser.add_argument("--sym", default="C1")
     parser.add_argument("--j", type=int, default=1)
     parser.add_argument("--batch_size", type=int, default=64)
-    parser.add_argument("--iterations", type=int, default=1)
+    parser.add_argument("--iterations", type=int, help="Updates (abinitio default: 30); iterations per stage (refine default: 1)")
     parser.add_argument("--oversample", type=float, default=1.0)
     parser.add_argument("--defocus_polish", type=int, choices=(0, 1), default=0)
     parser.add_argument("--invert_contrast", type=int, choices=(0, 1), default=1)
     parser.add_argument("--resolutions", default="20,10,5,0")
     parser.add_argument("--angle_step", type=float, default=3.0)
     parser.add_argument("--shift_step", type=float, default=1.5, help="Angstroms")
+    parser.add_argument("--abinitio_box_size", type=int, default=0, help="Even low-resolution map size; 0 selects min(32, native box size)")
+    parser.add_argument("--abinitio_global_rotations", type=int, default=1024, help="Number of global SO(3) orientation candidates")
+    parser.add_argument("--abinitio_top_b", type=int, default=4, help="Number of orientation/shift hypotheses retained per particle")
+    parser.add_argument("--abinitio_seed", type=int, default=0)
+    parser.add_argument("--abinitio_rotation_chunk_size", type=int, default=256, help="Maximum orientations scored in one chunk")
+    parser.add_argument("--abinitio_shift_range", type=int, default=1, help="Translation-grid half-width in steps")
+    parser.add_argument("--abinitio_shift_step", type=float, default=1.0, help="Translation-grid spacing in low-resolution map pixels")
     default_dev = os.environ.get("TRITON_CRYOEM_DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--device", default=default_dev)
+    parser.add_argument("--devices", help="All GPUs with auto, or a comma-separated list such as cuda:0,cuda:1 or cpu,cpu; overrides --device")
 
     hook_parser = argparse.ArgumentParser(add_help=False)
     hook_parser.add_argument("hook_star")
@@ -1224,6 +1514,8 @@ def main(argv=None) -> int:
             return 0
 
         args, unknown = parser.parse_known_args(argv)
+        if args.iterations is None:
+            args.iterations = 30 if args.mode == "abinitio" else 1
         if not args.o or not args.in_parts:
             raise ValueError("Mode A requires --o and --in_parts")
         output.mkdir(parents=True, exist_ok=True)

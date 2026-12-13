@@ -2,6 +2,7 @@
 RELION 3.0/3.1/4.0/5.0 External GUI job tab & `RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE` hook)."""
 
 import math
+import json
 from pathlib import Path
 
 import mrcfile
@@ -222,6 +223,109 @@ def test_missing_subsets_keep_duplicate_images_together(tmp_path):
     np.testing.assert_array_equal(particles.half, bridge.Particles(path).half)
 
 
+@pytest.mark.parametrize("modern", [False, True])
+def test_abinitio_particles_ignore_all_pose_metadata(tmp_path, modern):
+    path, blocks = make_particle_fixture(tmp_path, modern=modern)
+    loop = blocks[-1].loops[0]
+    loop.columns.extend(["_rlnAnglePsiPrior", "_rlnOriginXPriorAngst"])
+    for row in loop.rows:
+        for key in list(row):
+            if key.startswith(("_rlnAngle", "_rlnOrigin")):
+                row[key] = "not-a-number"
+        row["_rlnAnglePsiPrior"] = "nan"
+        row["_rlnOriginXPriorAngst"] = "inf"
+        row["_rlnRandomSubset"] = "1"
+    blocks[-1].values["_rlnAngleRotPrior"] = "invalid"
+    bridge.write_star(path, blocks)
+    particles = bridge.Particles(path, ignore_pose_priors=True, require_halfsets=False)
+    np.testing.assert_array_equal(particles.R, np.broadcast_to(np.eye(3), particles.R.shape))
+    np.testing.assert_array_equal(particles.S, np.zeros_like(particles.S))
+    assert all(not key.startswith(("_rlnAngle", "_rlnOrigin")) for key in particles.loop.columns)
+    particles.R[:] = bridge.euler_zyz_to_triton_R(10, 25, 30)
+    particles.S[:] = [1.25, -0.5]
+    output = particles.updated_blocks()
+    assert "_rlnAngleRotPrior" not in output[-1].values
+    assert not any("Prior" in key for key in output[-1].loops[0].columns)
+    assert float(output[-1].loops[0].rows[0]["_rlnAngleTilt"]) == pytest.approx(25)
+    assert output[-1].loops[0].rows[0]["_rlnUnknownParticle"].startswith("keep particle")
+
+
+def test_abinitio_fourier_loader_preserves_sampling_and_row_order(tmp_path):
+    path, _ = make_particle_fixture(tmp_path)
+    particles = bridge.Particles(path, ignore_pose_priors=True, require_halfsets=False)
+    loader, ctfs, size, pixel = bridge.abinitio_particle_loader(particles, 8, "cpu", False)
+    assert size == 8
+    assert pixel == pytest.approx(3.0)
+    assert torch.all(ctfs[:, 6] == pixel)
+    coords = torch.tensor([[0, 0], [1, -2], [2, 1]], dtype=torch.int64)
+    ids = torch.tensor([15, 1, 14, 1], dtype=torch.int64)
+    actual = loader(ids, coords).numpy()
+    expected = []
+    for row_id in ids.tolist():
+        stack, index = particles.identities[row_id]
+        with mrcfile.mmap(stack, permissive=False) as handle:
+            image = np.array(handle.data[index], copy=True) / particles.norms[row_id]
+        spectrum = np.fft.rfft2(np.fft.ifftshift(image))
+        native = particles.sizes[row_id]
+        expected.append(spectrum[coords[:, 1].numpy() % native, coords[:, 0].numpy()] * (size / native) ** 2)
+    np.testing.assert_allclose(actual, expected, atol=2e-7, rtol=1e-5)
+    particles.pixels[0] *= 1.1
+    with pytest.raises(ValueError, match="common physical box"):
+        bridge.abinitio_particle_loader(particles, 8, "cpu", False)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Actual Triton GPU required")
+def test_abinitio_external_job_without_input_poses(tmp_path, monkeypatch):
+    from triton_cryoem import ab_initio
+
+    observed = {}
+    original_reconstruct = ab_initio.run_ab_initio_reconstruction
+
+    def capture_result(*args, **kwargs):
+        result = original_reconstruct(*args, **kwargs)
+        observed["shifts"] = result.shifts.detach().cpu().numpy()
+        return result
+
+    monkeypatch.setattr(ab_initio, "run_ab_initio_reconstruction", capture_result)
+    path, blocks = make_particle_fixture(tmp_path)
+    loop = blocks[-1].loops[0]
+    pose_keys = [key for key in loop.columns if key.startswith(("_rlnAngle", "_rlnOrigin"))]
+    loop.columns[:] = [key for key in loop.columns if key not in pose_keys]
+    for row in loop.rows:
+        for key in pose_keys:
+            row.pop(key)
+    bridge.write_star(path, blocks)
+    output = tmp_path / "External" / "initial"
+    code = bridge.main([
+        "--o", str(output), "--in_parts", str(path), "--mode", "abinitio",
+        "--iterations", "2", "--batch_size", "4", "--abinitio_box_size", "8",
+        "--abinitio_global_rotations", "16", "--abinitio_rotation_chunk_size", "8",
+        "--abinitio_top_b", "2", "--abinitio_shift_range", "1", "--abinitio_shift_step", "0.5",
+    ])
+    assert code == 0
+    assert (output / "RELION_JOB_EXIT_SUCCESS").exists()
+    volume, pixels = bridge.read_mrc(output / "run_class001.mrc")
+    assert volume.shape == (8, 8, 8)
+    assert np.isfinite(volume).all() and np.max(np.abs(volume)) > 0
+    assert pixels[0] == pytest.approx(3.0)
+    saved = bridge.Particles(output / "run_data.star")
+    assert np.isfinite(saved.R).all() and np.isfinite(saved.S).all()
+    # Modern STAR origins are physical translations, even across different
+    # original optics sampling: -origin(y, x) = coarse shift * map pixel size.
+    for row, shift in zip(saved.rows, observed["shifts"]):
+        np.testing.assert_allclose(
+            [-float(row["_rlnOriginYAngst"]), -float(row["_rlnOriginXAngst"])],
+            shift * pixels[0],
+            atol=1e-6,
+        )
+    summary = json.loads((output / "abinitio_summary.json").read_text())
+    assert summary["input_pose_priors_ignored"]
+    assert summary["reference_map_used"] is False
+    nodes = bridge.read_star(output / "RELION_OUTPUT_NODES.star")[0].loops[0].rows
+    assert len(nodes) == 2
+    assert not any("halfmap" in row["_rlnPipeLineNodeTypeLabel"] for row in nodes)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Actual Triton GPU required")
 def test_external_job_gpu_end_to_end(tmp_path):
     path, original = make_particle_fixture(tmp_path)
@@ -344,3 +448,153 @@ def test_hook_rejects_negative_weights():
             padding_factor=1,
             device="cpu",
         )
+
+
+def test_device_resolution_auto_explicit_and_legacy_fallback(monkeypatch):
+    assert bridge.resolve_devices(None, "cpu") == (torch.device("cpu"),)
+    assert bridge.resolve_devices("cpu", "cuda:7") == (torch.device("cpu"),)
+    assert bridge.resolve_devices(" cpu, cpu ", "cuda:7") == (torch.device("cpu"),) * 2
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
+    assert bridge.resolve_devices("auto", "cuda:7") == (torch.device("cpu"),)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 3)
+    assert bridge.resolve_devices("auto", "cpu") == tuple(torch.device(f"cuda:{i}") for i in range(3))
+
+
+@pytest.mark.parametrize("devices", ["", ",", "cpu,", "cpu,,cpu", "meta", "not-a-device"])
+def test_device_resolution_rejects_invalid_lists(devices):
+    with pytest.raises((ValueError, RuntimeError)):
+        bridge.resolve_devices(devices, "cpu")
+
+
+def _small_multidevice_fixture(tmp_path):
+    path, blocks = make_particle_fixture(tmp_path)
+    # Uneven half sizes and partial batches, with both native optics samplings.
+    loop = blocks[-1].loops[0]
+    loop.rows[:] = loop.rows[:7] + loop.rows[12:17]
+    bridge.write_star(path, blocks)
+    return path
+
+
+def _run_device_job(path, output, mode, *, multiple, device="cpu", oversample=1.0):
+    options = [
+        "--o", str(output), "--in_parts", str(path), "--mode", mode,
+        "--batch_size", "2", "--iterations", "2", "--j", "1",
+        "--oversample", str(oversample),
+    ]
+    options += ["--devices", f"{device},{device}"] if multiple else ["--device", device]
+    if mode == "refine":
+        options += ["--resolutions", "0", "--angle_step", "2", "--shift_step", "0.75",
+                    "--defocus_polish", "1"]
+    elif mode == "abinitio":
+        options += ["--abinitio_box_size", "8", "--abinitio_global_rotations", "16",
+                    "--abinitio_rotation_chunk_size", "5", "--abinitio_top_b", "2",
+                    "--abinitio_shift_range", "1", "--abinitio_shift_step", "0.5",
+                    "--abinitio_seed", "73"]
+    assert bridge.main(options) == 0
+    assert (output / "RELION_JOB_EXIT_SUCCESS").is_file()
+    assert not (output / "RELION_JOB_EXIT_FAILURE").exists()
+    return bridge.Particles(output / "run_data.star")
+
+
+@pytest.mark.parametrize("mode,oversample", [("reconstruct", 1.0), ("reconstruct", 1.5), ("refine", 1.0)])
+def test_cpu_multidevice_jobs_match_single_and_isolate_halves(tmp_path, mode, oversample):
+    path = _small_multidevice_fixture(tmp_path)
+    original = bridge.Particles(path)
+    single_dir, multiple_dir = tmp_path / "single", tmp_path / "multiple"
+    single = _run_device_job(path, single_dir, mode, multiple=False, oversample=oversample)
+    multiple = _run_device_job(path, multiple_dir, mode, multiple=True, oversample=oversample)
+    np.testing.assert_array_equal(multiple.half, original.half)
+    for name in ("R", "S", "C"):
+        np.testing.assert_allclose(getattr(multiple, name), getattr(single, name), atol=2e-6, rtol=2e-6)
+    expected_maps = {}
+    for name in ("run_half1_class001_unfil.mrc", "run_half2_class001_unfil.mrc", "run_class001.mrc"):
+        expected, _ = bridge.read_mrc(single_dir / name)
+        actual, _ = bridge.read_mrc(multiple_dir / name)
+        assert np.isfinite(actual).all() and np.max(np.abs(actual)) > 0
+        np.testing.assert_allclose(actual, expected, atol=2e-7, rtol=2e-5)
+        expected_maps[name] = actual
+    summary = json.loads((multiple_dir / "fsc_summary.json").read_text())
+    single_summary = json.loads((single_dir / "fsc_summary.json").read_text())
+    assert summary["devices"] == ["cpu", "cpu"]
+    assert summary["independent_half_processing"] is True
+    assert summary["particle_counts"] == [7, 5]
+    assert summary["unhandled_external_arguments"] == []
+    np.testing.assert_allclose(summary["fsc"], single_summary["fsc"], atol=2e-6, rtol=2e-5)
+
+    stacks = {}
+    for stack, _ in original.identities:
+        if stack not in stacks:
+            with mrcfile.open(stack) as handle:
+                stacks[stack] = handle.data.copy()
+    rng = np.random.default_rng(18)
+    for changed_half in (1, 2):
+        for stack, data in stacks.items():
+            changed = data.copy()
+            for row_id, (row_stack, image_id) in enumerate(original.identities):
+                if row_stack == stack and original.half[row_id] == changed_half:
+                    changed[image_id] += rng.normal(0, 0.03, changed[image_id].shape).astype(np.float32)
+            with mrcfile.open(stack, mode="r+") as handle:
+                handle.data[:] = changed
+        output = tmp_path / f"changed_half{changed_half}"
+        result = _run_device_job(path, output, mode, multiple=True, oversample=oversample)
+        untouched = 3 - changed_half
+        unchanged_name = f"run_half{untouched}_class001_unfil.mrc"
+        unchanged_map, _ = bridge.read_mrc(output / unchanged_name)
+        np.testing.assert_array_equal(unchanged_map, expected_maps[unchanged_name])
+        selected = original.half == untouched
+        for name in ("R", "S", "C"):
+            np.testing.assert_array_equal(getattr(result, name)[selected], getattr(multiple, name)[selected])
+        changed_name = f"run_half{changed_half}_class001_unfil.mrc"
+        changed_map, _ = bridge.read_mrc(output / changed_name)
+        assert not np.allclose(changed_map, expected_maps[changed_name], atol=1e-7, rtol=1e-5)
+
+
+def test_cpu_multidevice_abinitio_matches_single_without_claiming_halfmaps(tmp_path):
+    path = _small_multidevice_fixture(tmp_path)
+    original = bridge.Particles(path)
+    single_dir, multiple_dir = tmp_path / "single", tmp_path / "multiple"
+    single = _run_device_job(path, single_dir, "abinitio", multiple=False)
+    multiple = _run_device_job(path, multiple_dir, "abinitio", multiple=True)
+    for name in ("R", "S", "C"):
+        np.testing.assert_allclose(getattr(multiple, name), getattr(single, name), atol=2e-6, rtol=2e-6)
+    np.testing.assert_array_equal(multiple.half, original.half)
+    expected, _ = bridge.read_mrc(single_dir / "run_class001.mrc")
+    actual, _ = bridge.read_mrc(multiple_dir / "run_class001.mrc")
+    assert np.isfinite(actual).all() and np.max(np.abs(actual)) > 0
+    np.testing.assert_allclose(actual, expected, atol=2e-6, rtol=2e-5)
+    summary = json.loads((multiple_dir / "abinitio_summary.json").read_text())
+    assert summary["devices"] == ["cpu", "cpu"]
+    assert summary["input_pose_priors_ignored"] is True
+    assert summary["reference_map_used"] is False
+    assert summary["independent_half_processing"] is False
+    assert summary["gold_standard_provenance_certified"] is False
+    assert summary["unhandled_external_arguments"] == []
+    assert not list(multiple_dir.glob("run_half*.mrc"))
+    nodes = bridge.read_star(multiple_dir / "RELION_OUTPUT_NODES.star")[0].loops[0].rows
+    assert not any("halfmap" in row["_rlnPipeLineNodeTypeLabel"] for row in nodes)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Actual Triton GPU required")
+@pytest.mark.parametrize("mode", ["reconstruct", "refine"])
+def test_logical_cuda_workers_match_single_device(tmp_path, mode):
+    path = _small_multidevice_fixture(tmp_path)
+    single_dir, multiple_dir = tmp_path / "single", tmp_path / "multiple"
+    single = _run_device_job(path, single_dir, mode, multiple=False, device="cuda:0")
+    torch.cuda.synchronize(0)
+    allocated_before = torch.cuda.memory_allocated(0)
+    multiple = _run_device_job(path, multiple_dir, mode, multiple=True, device="cuda:0")
+    torch.cuda.synchronize(0)
+    retained_bytes = torch.cuda.memory_allocated(0) - allocated_before
+    # Tiny rotations on fresh worker streams must not retain a BLAS workspace
+    # per stream. Check live allocations, without hiding them via cache cleanup.
+    assert retained_bytes < 32 * 1024**2, f"Worker streams retained {retained_bytes / 1024**2:.1f} MiB"
+    for name in ("R", "S", "C"):
+        np.testing.assert_allclose(getattr(multiple, name), getattr(single, name), atol=2e-6, rtol=2e-6)
+    np.testing.assert_array_equal(multiple.half, single.half)
+    for name in ("run_half1_class001_unfil.mrc", "run_half2_class001_unfil.mrc", "run_class001.mrc"):
+        expected, _ = bridge.read_mrc(single_dir / name)
+        actual, _ = bridge.read_mrc(multiple_dir / name)
+        np.testing.assert_allclose(actual, expected, atol=2e-6, rtol=2e-5)
+    summary = json.loads((multiple_dir / "fsc_summary.json").read_text())
+    assert summary["devices"] == ["cuda:0", "cuda:0"]
+    assert summary["independent_half_processing"] is True

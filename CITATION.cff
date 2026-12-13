@@ -1,10 +1,10 @@
 cff-version: 1.2.0
-title: "TritonCryoEM: Cross-Platform Fused Fourier E-M Refinement Operators for Cryo-EM 3D Reconstruction across AMD ROCm and NVIDIA CUDA"
+title: "TritonCryoEM: Cross-Platform Pure-Python Triton GPU Operators for Cryo-EM Ab-Initio Reconstruction, Refine3D, CtfRefine, and Multi-GPU Sharding across AMD ROCm and NVIDIA CUDA"
 message: "If you use TritonCryoEM in your research or software, please cite it using the metadata below."
 type: software
-version: 0.2.0
+version: 0.2.1
 doi: "10.5281/zenodo.25093950"
-date-released: "2026-12-12"
+date-released: "2026-12-13"
 license: MIT
 repository-code: "https://github.com/M1yahanya-Yu/TritonCryoEM"
 authors:
@@ -27,7 +27,9 @@ keywords:
   - expectation-maximization
   - adjoint verification
 abstract: >-
-  Zero-C++-build, single-source OpenAI Triton operators for cryo-EM 3D Fourier
-  slice projection, fused E-step pose likelihood search with on-the-fly 2D
-  astigmatic CTF modulation, and lock-free CSR brick-gather M-step weighted 3D
-  backprojection across AMD ROCm (RDNA 4 / gfx1201) and NVIDIA CUDA (sm_75+).
+  Pure-Python OpenAI Triton GPU operators for cryo-EM zero-prior initial model
+  generation (Ab-Initio), SO(3)/SO(2) Polar-Ring 1D FFT and Flash-Decoding WMMA
+  scoring, multi-scale 3D Fourier orientation search (Refine3D), per-particle
+  defocus refinement (CtfRefine), detergent-micelle suppression, lock-free CSR
+  brick-gather 3D backprojection, and 2D (Particle x Pose) multi-GPU sharding
+  across AMD ROCm (Vega 20 / RDNA 3 / RDNA 4) and NVIDIA CUDA (sm_75+).

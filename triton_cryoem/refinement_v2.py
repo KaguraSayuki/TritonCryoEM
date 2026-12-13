@@ -28,7 +28,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
-from triton_cryoem_kernels import (
+from ._kernels_impl import (
     IS_HIP,
     _brick_gather_v2,
     _ctf_at,
