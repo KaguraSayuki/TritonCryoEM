@@ -12,15 +12,18 @@
 
 **Pure-Python OpenAI Triton GPU operators for cryo-EM 3D Fourier orientation search (`Refine3D`), per-particle defocus refinement (`CtfRefine`), and lock-free weighted 3D backprojection. Identical Python source runs on AMD (`ROCm`) and NVIDIA (`CUDA`) GPUs without compiling C++.**
 
-![Figure 1 — Overview & Real EMPIAR-10028 80S Ribosome Reconstruction](figures/fig1_overview_and_80S_ribosome.png)
+![Figure 1 — System Architecture & D=192 80S Ribosome Validation](figures/fig1_overview_and_80S_ribosome.png)
+<p align="center"><sub><em>Figure 1 — Referee-isolated cross-vendor Triton architecture and D=192 EMPIAR-10028 80S ribosome validation.</em></sub></p>
 
-![Full 93,650-Particle EMPIAR-10028 80S Ribosome Map, Atomic Fit & Guinier Sharpening](figures/fig4_full94k_80S_atomic_fit_and_guinier.png)
+![Figure 2 — Full 93,650-Particle EMPIAR-10028 80S Ribosome Map, Atomic Fit & Guinier Sharpening](figures/fig4_full94k_80S_atomic_fit_and_guinier.png)
+<p align="center"><sub><em>Figure 2 — Full 93,650-particle single-pass 80S ribosome reconstruction (3.35 Å, 21.62 s combined E+M GPU compute), rRNA / side-chain density fit, and automatic Guinier sharpening.</em></sub></p>
 
 ---
 
 ## What's New in `v0.2.0`
 
-![TritonCryoEM v0.2.0 Cryo-EM Refinement & Membrane Workflow](figures/v020/fig_v020_refinement_workflow.png)
+![Figure 3 — TritonCryoEM v0.2.0 Cryo-EM Refinement & Membrane Workflow](figures/v020/fig_v020_refinement_workflow.png)
+<p align="center"><sub><em>Figure 3 — TritonCryoEM v0.2.0 workflow: multi-scale local Refine3D & per-particle CtfRefine, membrane detergent-micelle suppression, 32 GB desktop in-VRAM FP64 streaming, and drop-in RELION 4/5 integration.</em></sub></p>
 
 - **Local `Refine3D`, Bayesian orientation weights & per-particle `CtfRefine`.** How far can a regular desktop (`16 GB RX 9070 XT + 32 GB DDR4`) push a 93,396-particle ribosome stack? Using a `0.32°` local angular cone, RELION-style `Top-K` probability-weighted backprojection, and 1D per-particle defocus refinement, `EMPIAR-10028` reaches **`3.125 Å`** Gold-Standard phase-randomized $\mathrm{FSC}_{0.143}$. Starting blind from `12.0°` perturbed orientations, 6 multi-scale stages (`128³ → 192³ → 360³`) bring both independent half-sets down to **`0.58°` median pose error (`3.260 Å`)**.
 - **Detergent micelle filtering for small membrane proteins.** Around `16–50 Å`, an LMNG/GDN/CHS micelle belt easily outshines a ~135 kDa GPCR and pulls orientation search onto a featureless detergent ball. Subtracting low-order micelle modes during scoring — while whitening the `~4.5 Å` lipid/alkyl ring — yields **`3.712 Å`** on **NK1R–miniGs/q70** (`EMPIAR-10786`).
@@ -35,9 +38,11 @@ For release-by-release milestones and planned `v0.2.x` / `v0.3.0` priorities (NV
 
 ## Experimental Cryo-EM Benchmarks (80S Ribosome & Class A GPCR)
 
-![EMPIAR-10028 80S Ribosome Local Refine3D (3.125 Å) & 6-Stage Blind Convergence (3.260 Å)](figures/v020/fig_v020_ribosome_10028_closed_loop.png)
+![Figure 4 — EMPIAR-10028 80S Ribosome Local Refine3D (3.125 Å) & 6-Stage Blind Convergence (3.260 Å)](figures/v020/fig_v020_ribosome_10028_closed_loop.png)
+<p align="center"><sub><em>Figure 4 — EMPIAR-10028 80S Ribosome Local Refine3D (3.125 Å) & 6-Stage Blind Convergence (3.260 Å)</em></sub></p>
 
-![EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å)](figures/v020/fig_v020_gpcr_10786_membrane.png)
+![Figure 5 — EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å) & Micelle Suppression](figures/v020/fig_v020_gpcr_10786_membrane.png)
+<p align="center"><sub><em>Figure 5 — EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å) & Micelle Suppression</em></sub></p>
 
 All resolutions below report Gold-Standard half-map $\mathrm{FSC}_{0.143}$ with high-resolution phase-randomization mask correction (Chen et al., 2013 / RELION `PostProcess` standard):
 
@@ -100,7 +105,8 @@ export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion
 
 ## Core GPU Operator Architecture
 
-![Workflow Comparison — Conventional 4D Slice Materialization & Atomic Scatter vs. TritonCryoEM Fused E-Step & Lock-Free CSR Gather](figures/fig_workflow_comparison.png)
+![Figure 6 — Conventional 4D Slice Materialization & Atomic Scatter vs. TritonCryoEM Fused E-Step & Lock-Free CSR Gather](figures/fig_workflow_comparison.png)
+<p align="center"><sub><em>Figure 6 — Algorithm comparison: conventional unfused 4D slice materialization and DC-core atomicAdd serialization vs. TritonCryoEM register-fused E-step and lock-free plane-to-brick CSR gather M-step.</em></sub></p>
 
 Why do modular PyTorch cryo-EM pipelines (`PyTorch` + precompiled `C++/CUDA` slice projectors) bog down during expectation-maximization? Two places hurt most. First, scoring $N$ particles against $M$ orientations writes a huge `[N, M, D, D//2+1]` 4D slice tensor to off-chip VRAM. Second, every 2D central slice crosses the DC origin (`k = 0`), so scatter-based 3D backprojection stalls on colliding `atomicAdd` writes.
 
@@ -124,9 +130,11 @@ Evaluated from the exact same Python kernel source under the SHA-256 locked refe
 
 *Cells report `E-step / M-step` latency in ms (`Tesla T4 C++ Base` = chunked PyTorch + `torch-projectors` CUDA C++ baseline on the same Tesla T4; raw logs in [`benchmarks/results/`](benchmarks/results/)). On **RTX 4090** and **RTX 5090 (`cu132`)**, V2 lock-free CSR gather outperforms V1 atomic scatter across all production box sizes $D \ge 192$ (`13.01 ms` combined $320^3$ E+M under CUDA Graph on RTX 5090). At $D=192$, the `$599` **RX 9070 XT** delivers `1.79×` higher throughput per `$1,000` GPU cost than RTX 4090, while even a **Radeon 780M laptop iGPU** (`< 2 GiB` shared RAM) outpaces the Tesla T4 C++ baseline by `3.16×–3.63×`.*
 
-![Figure 2 — Cross-Vendor Bridge & Roofline](figures/fig2_cross_vendor_bridge_and_roofline.png)
+![Figure 7 — Cross-Vendor Bridge & Roofline](figures/fig2_cross_vendor_bridge_and_roofline.png)
+<p align="center"><sub><em>Figure 7 — Cross-vendor GPU throughput bridge, memory-bandwidth scaling, and throughput per \$1,000 hardware cost.</em></sub></p>
 
-![Figure 3 — Infinity Cache Phase Transition & Working VRAM Compression](figures/fig3_infinity_cache_phase_transition.png)
+![Figure 8 — Infinity Cache Phase Transition & Working VRAM Compression](figures/fig3_infinity_cache_phase_transition.png)
+<p align="center"><sub><em>Figure 8 — Last-level cache capacity scaling across 5 cache tiers and 98.1% E-step working VRAM compression.</em></sub></p>
 
 ---
 

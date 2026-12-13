@@ -12,15 +12,18 @@
 
 **纯 Python + OpenAI Triton 实现的冷冻电镜三维傅里叶角度精修（`Refine3D`）、单颗粒欠焦精修（`CtfRefine`）与无锁加权三维反投影算子库。同一套源码无需编译 C++ 即可直接运行在 AMD（`ROCm`）与 NVIDIA（`CUDA`）显卡上。**
 
-![Figure 1 — 架构总览与真实 EMPIAR-10028 80S 核糖体重构](figures/fig1_overview_and_80S_ribosome.png)
+![图 1 — 架构总览与 EMPIAR-10028 80S 核糖体子集验证](figures/fig1_overview_and_80S_ribosome.png)
+<p align="center"><sub><em>图 1 — 物理裁判隔离的跨显卡 Triton 算子架构与 EMPIAR-10028 80S 核糖体（D=192）金标准双半图验证。</em></sub></p>
 
-![全集 93,650 颗粒 EMPIAR-10028 80S 核糖体整体密度、原子模型嵌合与 Guinier 锐化](figures/fig4_full94k_80S_atomic_fit_and_guinier.png)
+![图 2 — 全集 93,650 颗粒 EMPIAR-10028 80S 核糖体整体密度、原子模型嵌合与 Guinier 锐化](figures/fig4_full94k_80S_atomic_fit_and_guinier.png)
+<p align="center"><sub><em>图 2 — 全集 93,650 颗粒 80S 核糖体单趟快速重构（3.35 Å，E+M 纯算子 GPU 合计 21.62 s）、rRNA 碱基对与芳香族侧链电子密度嵌合及自动 Guinier 锐化。</em></sub></p>
 
 ---
 
 ## `v0.2.0` 核心更新
 
-![TritonCryoEM v0.2.0 冷冻电镜精修与膜蛋白处理流程示意图](figures/v020/fig_v020_refinement_workflow.png)
+![图 3 — TritonCryoEM v0.2.0 冷冻电镜精修与膜蛋白处理流程示意图](figures/v020/fig_v020_refinement_workflow.png)
+<p align="center"><sub><em>图 3 — TritonCryoEM v0.2.0 核心流程：多尺度局部角度精修与单颗粒欠焦精修（CtfRefine）、膜蛋白去垢剂胶束背景抑制、32 GB 台式机常驻显存 FP64 流式重构及 RELION 4/5 即插即用桥接。</em></sub></p>
 
 - **高分辨局部角度精修（`Refine3D`）、贝叶斯姿态概率加权与单颗粒欠焦精修（`CtfRefine`）：** 结合 `0.32°` 粗到细局部角度搜索、RELION 式多姿态似然概率加权反投影（`Top-K` 软边缘化，有效抑制高频方向过拟合）与单颗粒一维欠焦精修，在一台普通家用台式机（`16 GB RX 9070 XT + 32 GB DDR4`）上将 `EMPIAR-10028`（93,396 张 80S 核糖体颗粒）推进至 **`3.125 Å`**（金标准双半图相位随机化校正 $\mathrm{FSC}_{0.143}$）；从 `12.0°` 大角度随机扰动出发，经 6 阶段多尺度金字塔（`128³ → 192³ → 360³`）盲收敛闭环至 **`0.58°` 中位角度误差（`3.260 Å`）**。
 - **膜蛋白去垢剂胶束背景抑制与径向噪声白化：** 针对小分子量膜蛋白外围在 `16–50 Å` 低频段散射极强的去垢剂胶束壳层，在姿态打分阶段扣除低阶胶束包络并白化 `~4.5 Å` 无序脂质/烷基链散射环，避免颗粒“对齐到空胶束球而对齐错跨膜螺旋”（在 ~135 kDa A 类 GPCR **NK1R–miniGs/q70** `EMPIAR-10786` 上重构达 **`3.712 Å`**）。
@@ -35,9 +38,11 @@
 
 ## 真实电镜数据集验证（80S 核糖体与 GPCR 膜蛋白）
 
-![EMPIAR-10028 80S Ribosome Local Refine3D (3.125 Å) & 6-Stage Blind Convergence (3.260 Å)](figures/v020/fig_v020_ribosome_10028_closed_loop.png)
+![图 4 — EMPIAR-10028 80S 核糖体全集局部精修（3.125 Å）与 6 阶段盲收敛闭环（3.260 Å）](figures/v020/fig_v020_ribosome_10028_closed_loop.png)
+<p align="center"><sub><em>图 4 — EMPIAR-10028 80S 核糖体全集局部精修（3.125 Å）与 6 阶段盲收敛闭环（3.260 Å）</em></sub></p>
 
-![EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å)](figures/v020/fig_v020_gpcr_10786_membrane.png)
+![图 5 — EMPIAR-10786 A 类 GPCR 膜蛋白复合物三维重构（3.712 Å）与胶束背景抑制消融](figures/v020/fig_v020_gpcr_10786_membrane.png)
+<p align="center"><sub><em>图 5 — EMPIAR-10786 A 类 GPCR 膜蛋白复合物三维重构（3.712 Å）与胶束背景抑制消融</em></sub></p>
 
 下表分辨率均按金标准双半图高分辨率相位随机化校正（Chen et al., 2013 / RELION `PostProcess` 标准，$\mathrm{FSC}_{\mathrm{true},0.143}$）测定：
 
@@ -100,7 +105,8 @@ export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion
 
 ## 核心 GPU 算子架构
 
-![算法流程直观对比 — 传统未融合 4D 显存爆炸与原子写排队 vs. TritonCryoEM 寄存器流式融合与无锁 CSR 反投影](figures/fig_workflow_comparison.png)
+![图 6 — 传统未融合 4D 显存爆炸与原子写排队 vs. TritonCryoEM 寄存器流式融合与无锁 CSR 反投影](figures/fig_workflow_comparison.png)
+<p align="center"><sub><em>图 6 — 核心算子架构对比：传统未融合四维切片显存占用与低频原点 atomicAdd 锁排队 vs. TritonCryoEM 寄存器融合 E-step 与无锁平面到体素块 CSR Gather M-step。</em></sub></p>
 
 传统模块化可微电镜管线（`PyTorch` + 预编译 `C++/CUDA` 投影扩展）在迭代精修中有两处主要硬件瓶颈：一是在多角度比对（E-step）时将形状为 `[N, M, D, D//2+1]` 的四维切片张量写入显存（动辄数十 GiB）；二是在三维反投影（M-step）时所有中心切片均穿过低频原点（`k = 0`），导致 `atomicAdd` 原子写严重排队。
 

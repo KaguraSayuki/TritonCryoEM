@@ -172,12 +172,19 @@ def render_block(reports: dict[str, dict], repo: Path, chinese: bool) -> str:
     gpcr_fsc = gpcr.get("res_chen2013_fsc_true_0143_A")
     lines = [BEGIN, "", "## 真实电镜数据集验证（80S 核糖体与 GPCR 膜蛋白）" if chinese else "## Experimental Cryo-EM Benchmarks (80S Ribosome & Class A GPCR)", ""]
     alts = (
-        "EMPIAR-10028 80S Ribosome Local Refine3D (3.125 Å) & 6-Stage Blind Convergence (3.260 Å)",
-        "EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å)",
+        ("图 4 — EMPIAR-10028 80S 核糖体全集局部精修（3.125 Å）与 6 阶段盲收敛闭环（3.260 Å）",
+         "Figure 4 — EMPIAR-10028 80S Ribosome Local Refine3D (3.125 Å) & 6-Stage Blind Convergence (3.260 Å)"),
+        ("图 5 — EMPIAR-10786 A 类 GPCR 膜蛋白复合物三维重构（3.712 Å）与胶束背景抑制消融",
+         "Figure 5 — EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å) & Micelle Suppression"),
     )
-    for (name, relative), alt in zip(FIGURES.items(), alts):
+    for (name, relative), (cap_zh, cap_en) in zip(FIGURES.items(), alts):
         if (repo / relative).is_file():
-            lines += [f"![{alt}]({relative})", ""]
+            cap = cap_zh if chinese else cap_en
+            lines += [
+                f"![{cap}]({relative})",
+                f'<p align="center"><sub><em>{cap}</em></sub></p>',
+                "",
+            ]
     if chinese:
         lines += [
             "下表分辨率均按金标准双半图高分辨率相位随机化校正（Chen et al., 2013 / RELION `PostProcess` 标准，$\\mathrm{FSC}_{\\mathrm{true},0.143}$）测定：",
