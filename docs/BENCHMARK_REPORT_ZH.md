@@ -134,8 +134,8 @@
 | `_brick_gather_v2`（$4\times 4\times 4$ CSR 无锁 Gather） | 64 (`num_warps=2`) | 128–164 | 64–86 | **0** | **0** | 0 | **0** |
 | `_backproject_kernel`（V1 原子写 Scatter 对照） | 128–256 | 72–94 | 42–54 | **0** | **0** | 0 | **24**（低频球心排队瓶颈） |
 
-### 4.3 物理伴随裁判锁成功拦截的边界与共轭缺陷记录
-1. **上游基线库 `warpem/torch-projectors v0.13.1` 在 $c=0$ 自共轭频点的 2 倍权重缺失缺陷（`SPEC.md §10.2`）**：独立实内积伴随恒等式 $\langle \mathcal{P}V, Y \rangle_{\mathbb{R},2} = \langle V, \mathcal{P}^*Y \rangle_{\mathbb{R},3}$ 检测发现，当二维非零频点（测度权重 $\beta=2$）反投影落入三维 $k_x=0$ 平面上的四个自共轭格点 `(0,0,0), (0,D/2,0), (D/2,0,0), (D/2,D/2,0)` 时，上游 `backproject_2d_to_3d_forw` 因 `r_eff2 == r_eff && d_eff2 == d_eff` 跳过了共轭伙伴累加，仅写入 $a y$ 而非正确的 $2 a \mathrm{Re}(y)$。裁判底座给出了精确的 $O(1)$ 闭式边界补偿并在 T4 上验证补偿后伴随误差降至 `5.67e-7`。
+### 4.3 实内积伴随测试拦截的边界与共轭缺陷记录
+1. **上游基线库 `warpem/torch-projectors v0.13.1` 在 $c=0$ 自共轭频点的 2 倍权重缺失缺陷（`SPEC.md §10.2`）**：独立实内积伴随恒等式 $\langle \mathcal{P}V, Y \rangle = \langle V, \mathcal{P}^*Y \rangle$ 检测发现，当二维非零频点（测度权重 $\beta=2$）反投影落入三维 $k_x=0$ 平面上的四个自共轭格点 `(0,0,0), (0,D/2,0), (D/2,0,0), (D/2,D/2,0)` 时，上游 `backproject_2d_to_3d_forw` 因 `r_eff2 == r_eff && d_eff2 == d_eff` 跳过了共轭伙伴累加，仅写入 $a y$ 而非正确的 $2 a \mathrm{Re}(y)$。基准脚本给出了精确的 $O(1)$ 闭式边界补偿并在 T4 上验证补偿后伴随误差降至 `5.67e-7`。
 2. **$1\times$ Catmull-Rom 三次插值跨 $k_x=0$ 负瓣折叠与非负分母保护**：在 `interpolation="cubic"` 模式下，即使连续采样点满足 $q_x \ge 0$，$4\times 4\times 4$ 模板的 $e_x = -1$ 邻点仍可能跨入 $c_x = -1 < 0$ 半空间。通过对 64 个角点逐点独立执行 Friedel 共轭折叠，并以 $|a|$ 累加权重分母 `G_den`（防止三次插值负旁瓣导致维纳滤波分母出现负值），在全部 25 组测试矩阵上实现 $\varepsilon_{\text{pair}} = 3.52 \times 10^{-8}$ 的严格伴随精度（见 `round2_validation_audit.json`）。
 
 ---

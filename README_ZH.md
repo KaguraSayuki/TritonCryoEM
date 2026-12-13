@@ -1,6 +1,6 @@
 # TritonCryoEM (`v0.2.1`) —— 中文说明文档
 
-**[English README](README.md) | 中文文档 | [版本演进路线图 (docs/ROADMAP_ZH.md)](docs/ROADMAP_ZH.md) | [论文预印本 PDF（bioRxiv 形式审查中）](paper/TritonCryoEM_bioRxiv_Preprint.pdf)**
+**[English README](README.md) | 中文文档 | [算子与流程选型指南 (docs/OPERATOR_SELECTION_GUIDE_ZH.md)](docs/OPERATOR_SELECTION_GUIDE_ZH.md) | [版本演进路线图 (docs/ROADMAP_ZH.md)](docs/ROADMAP_ZH.md) | [论文预印本 PDF（bioRxiv 形式审查中）](paper/TritonCryoEM_bioRxiv_Preprint.pdf)**
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1AtxKD1TFsxyppoJvQfzZQDQEpY5BNyFt)
 [![代码 DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25093950.svg)](https://doi.org/10.5281/zenodo.25093950)
@@ -31,7 +31,7 @@
 
 - **`v0.2.1` —— 零先验 `Ab-Initio` 从头建模、极坐标圆环 1D FFT（`26.3×`）与二维多卡并行算子：**
   - **`--mode abinitio`：** 从高斯白噪声直接重构 80S 初始三维模型（`64³ → 128³` 频域动量 SGD，单张 RX 9070 XT 耗时 `19.26 min`，峰值显存 `0.44 GiB`），在 4,096 张 `EMPIAR-10028` 颗粒上中位姿态误差达 **`3.05°`**（**`89.1%–92.0% < 12°`**，直接落入多尺度 `Refine3D` 收敛盆地）。
-  - **`PolarRingScorer`（`polar_ring_fft.py`）：** 从商空间消去面内角 $\alpha \in SO(2)$，同时完整保留 `0..2L` 像散 CTF 能量谐波。在 8 个 `(N, V)` 规模点（`N ∈ {256, 1000} × V ∈ {256, 1024, 4096, 16384}`，$Q=3$，`PDB 1ATP`）上，纯打分渐近斜率达 **`52.3 ns / (颗粒 · 方向)`**（`14.68 GPose·ptcl/s`，$R^2 = 0.997$），较同等精度的 `hipBLASLt` 笛卡尔 `A=128 FP16`（`1,377.3 ns`）**渐近提速 `26.3×`**。$V = 16,384$ 时常驻谐波模板库仅占 **`0.914 GB`（`FP16`）**，而未分块笛卡尔切片库需 `153.6–307.2 GB`；三维极坐标模板重建（约 `2.39 s` 对纯打分 `0.86 s`）在下一步通过活动半径 `R_t` 截断、对偶 Brick-CSR / Wigner `d` 合成与 `radial-SVD` 专项加速。
+  - **`PolarRingScorer` 与对偶 Brick-CSR 模板构建（`polar_ring_fft.py`、`polar_template_builder.py`）：** 从商空间消去面内角 $\alpha \in SO(2)$，同时完整保留 `0..2L` 像散 CTF 能量谐波。在 8 个 `(N, V)` 规模点（`N ∈ {256, 1000} × V ∈ {256, 1024, 4096, 16384}`，$Q=3$，`PDB 1ATP`）上，纯打分渐近斜率达 **`52.3 ns / (颗粒 · 方向)`**（`14.68 GPose·ptcl/s`，$R^2 = 0.997$），较同等精度的 `hipBLASLt` 笛卡尔 `A=128 FP16`（`1,377.3 ns`）**渐近提速 `26.3×`**。$V = 16,384$ 时常驻谐波模板库仅占 **`0.914 GB`（`FP16`）**（未分块笛卡尔切片库需 `153.6–307.2 GB`），且与 M-step 对偶的 **Morton 微块 Brick-CSR 三维模板构建算子**（全生产核 `0` VGPR 溢出，`1.3–1.6 ms` 建索引）将 $16,384$ 视角三维模板总构建耗时从 `2.71 s` 压至 **`0.557 s`（`cubic`，纯核 `401 ms`）/ `0.329 s`（`linear`，纯核 `160 ms`）**。
   - **`triton_cryoem.distributed`：** 原生二维（`颗粒 × 姿态`）多卡分片，并内置 `ActiveFourierSphere` 激活频率球紧凑传输与 `PeriodicSphereMStepReducer` 误差反馈周期规约器（*已通过 49 项多进程 `Gloo` 与单卡多流测试；多张物理显卡的加速比尚未在当前单卡主机上实测*；无 NVLink 混卡异构池架构蓝图见 [`docs/ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md`](docs/ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md)）。
 
 ![图 5 — TritonCryoEM v0.2.0 冷冻电镜精修与膜蛋白处理流程示意图](figures/v020/fig_v020_refinement_workflow.png)
@@ -258,7 +258,7 @@ reconstructed_map = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 ### 开发者测试命令
 
 ```bash
-# 运行完整单元、极坐标圆环、多卡归约与仓库卫生测试套件（482 项测试 + 3 项子测试）
+# 运行完整单元、极坐标圆环、对偶 Brick-CSR、多卡归约与仓库卫生测试套件
 pytest tests/ -v
 
 # 在本地开发环境运行五档盒尺寸核心算子基准测试
@@ -281,14 +281,16 @@ triton-cryoem/
 ├── triton_cryoem/                       # 可导入 Python 算子包 (`import triton_cryoem`)
 │   ├── kernels.py                       # 核心 Triton E-step、M-step、超采样与三维 Wiener 算子
 │   ├── ab_initio.py & ab_initio_bounds.py # 零先验频域 SGD 从头建模与有限姿态库前缀界
-│   ├── polar_ring_fft.py                # SO(3)/SO(2) 极坐标圆环 1D FFT、Flash-Decoding WMMA 与 FTK 平移
+│   ├── polar_ring_fft.py & polar_template_builder.py
+│   │                                    # SO(3)/SO(2) 极坐标圆环 FFT、对偶 Brick-CSR 模板构建与 FTK 平移
 │   ├── distributed.py                   # 二维多卡分片、ActiveFourierSphere 与周期 k 步 M-step 规约
 │   ├── refinement_v2.py                 # 多尺度 Refine3D、贝叶斯加权、CtfRefine 与显存常驻 FP64 累加
 │   ├── symmetry.py                      # 133 种点群设置、对称轴检测与立方无插值折叠
 │   ├── math_tools.py                    # 去垢剂胶束抑制、径向白化与紧凑颗粒缓存
 │   ├── math_tools_nextgen.py            # v0.3.0 埃瓦尔德球与构象算子 CPU 参考实现
 │   └── relion_bridge.py                 # 即插即用 RELION 4/5 STAR 解析、从头建模与多卡 CLI
-├── docs/                                # 演进路线图、异构 GPU 池蓝图与 Roofline / ISA 技术报告
+├── docs/                                # 选型指南、演进路线图、异构 GPU 池蓝图与 Roofline 技术报告
+│   ├── OPERATOR_SELECTION_GUIDE*.md     # 按大蛋白、小蛋白、膜蛋白与超大框分步推荐的算子选型指南
 │   ├── ROADMAP.md / ROADMAP_ZH.md       # 各版本里程碑及 v0.2.x / v0.3.0 开发路线
 │   ├── ASYNC_HETEROGENEOUS_ARCHITECTURE*.md # 解耦式高校/实验室异构 GPU 池系统架构蓝图
 │   └── BENCHMARK_REPORT.md / _ZH.md     # 完整 Roofline、ISA 寄存器遥测与算子验证详报

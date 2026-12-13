@@ -4,6 +4,9 @@
 
 ## Directory Contents
 
+- **Workflow & Operator Selection Guides**
+  - [`OPERATOR_SELECTION_GUIDE.md`](OPERATOR_SELECTION_GUIDE.md) — Practical step-by-step workflow and operator recipes for large/symmetric complexes (`> 250 kDa`), small `C1` proteins (`< 100 kDa`), detergent-micelle membrane proteins, `512³–1024³` wide boxes, and multi-GPU sharding (English).
+  - [`OPERATOR_SELECTION_GUIDE_ZH.md`](OPERATOR_SELECTION_GUIDE_ZH.md) — 冷冻电镜实验流程与算子选型指南（按大蛋白、小蛋白、膜蛋白、超大提取框与多卡切分轴分步推荐）。
 - **Version Roadmaps**
   - [`ROADMAP.md`](ROADMAP.md) — Release-by-release history (`v0.1.x` $\to$ `v0.2.1`) and planned `v0.2.x` / `v0.3.0` milestones (English).
   - [`ROADMAP_ZH.md`](ROADMAP_ZH.md) — 中文版本演进路线图与 `v0.2.x` / `v0.3.0` 开发计划。

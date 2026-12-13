@@ -236,11 +236,18 @@ class PolarRingScorer:
     """
 
     def __init__(self, volume, base_rotations=None, grid=None, *, n_views=32,
-                 oversample=2, interpolation="cubic", matrix_dtype=None):
+                 oversample=2, interpolation="cubic", matrix_dtype=None,
+                 active_radius: float | None = None,
+                 active_bandlimit: int | None = None,
+                 use_fused_builder: bool = True, oversampled_volume=None):
         if grid is None:
             grid = PolarRingGrid(volume.shape[0],device=volume.device,dtype=volume.real.dtype)
         if grid.coords.device != volume.device or grid.coords.dtype != volume.real.dtype:
             raise ValueError("grid must share the volume device and real dtype")
+        from .polar_template_builder import active_polar_grid
+        self._source_n_rings = grid.n_rings
+        grid = active_polar_grid(grid,active_radius,active_bandlimit)
+        self.nr_active = grid.n_rings
         matrix_dtype = volume.real.dtype if matrix_dtype is None else matrix_dtype
         if matrix_dtype not in (torch.float32,torch.float64,torch.float16,torch.bfloat16):
             raise ValueError("matrix_dtype must be float16, bfloat16, float32, or float64")
@@ -252,9 +259,30 @@ class PolarRingScorer:
         if not torch.allclose(frames@frames.transpose(-1,-2),eye.expand_as(frames),atol=2e-5,rtol=2e-5) or not bool((torch.linalg.det(frames)>0).all()):
             raise ValueError("base_rotations must be proper orthogonal frames")
         self.base_rotations = frames
+        self.use_fused_builder = bool(use_fused_builder and volume.is_cuda
+            and triton is not None and volume.dtype == torch.complex64
+            and matrix_dtype in (torch.float16,torch.bfloat16,torch.float32))
+        if self.use_fused_builder:
+            from .polar_template_builder import build_polar_template_bank
+            bank = build_polar_template_bank(volume,frames,grid,oversample=oversample,
+                interpolation=interpolation,matrix_dtype=matrix_dtype,
+                oversampled_volume=oversampled_volume)
+            self._cross_bank,self._energy_bank = bank.cross_bank,bank.energy_bank
+            self.template_truncation_norm = bank.template_truncation_norm
+            if matrix_dtype != torch.float16:
+                self._g,self._h_even = bank.g,bank.h_even
+            self._prepare_synthesis_basis()
+            return
         # Stage the reference once, then bound the cubic interpolation workspace
         # independently of V. A full V=4096 coordinate array exceeds a GB.
-        fine = _oversampled_half(volume,3,oversample)
+        if oversampled_volume is None:
+            fine = _oversampled_half(volume,3,oversample)
+        else:
+            fine = oversampled_volume
+            nd = volume.shape[0]*oversample
+            if (fine.shape != (nd,nd,nd//2+1) or fine.dtype != volume.dtype
+                    or fine.device != volume.device or not bool(torch.isfinite(fine).all())):
+                raise ValueError("oversampled_volume must match the volume and oversample")
         k = grid.coords.reshape(-1,2)
         gs, hs, errors = [], [], []
         hcross = grid.bandlimit+1
@@ -283,6 +311,9 @@ class PolarRingScorer:
         self._g = torch.cat(gs,-1)
         self._h_even = torch.cat(hs,-1)
         self.template_truncation_norm = torch.cat(errors)
+        # Packing no longer needs the chunk copies or oversampled reference.
+        # Release them before allocating scaled banks on 8 GiB devices.
+        del gs, hs, errors, fine
         self._prepare_harmonic_caches()
 
     def __getattr__(self, name):
@@ -335,6 +366,10 @@ class PolarRingScorer:
                 # Repacking a compact model at another precision restores source
                 # access; FP32 compact operands alias these complex64 storages.
                 self._g,self._h_even = source_g,source_h
+        self._prepare_synthesis_basis()
+
+    def _prepare_synthesis_basis(self):
+        """Initialize angular synthesis without repacking an already built bank."""
         length = 1+2*self.grid.bandlimit
         phase = (torch.arange(self.grid.bandlimit+1,device=self.grid.coords.device,dtype=torch.float64)[:,None]
                  *torch.arange(self.grid.n_phi,device=self.grid.coords.device,dtype=torch.float64)[None]
@@ -432,6 +467,14 @@ class PolarRingScorer:
         """Explicit reusable particle preparation; cache across volume updates."""
         return _resample_particles(particles,self.grid,self.oversample,self.interpolation)
 
+    def _slice_active_rings(self, values):
+        """Accept either active rings or a reusable original-grid ring array."""
+        source_rings = self.__dict__.get("_source_n_rings",self.grid.n_rings)
+        if (values.ndim >= 2 and self.grid.n_rings < source_rings
+                and values.shape[-2] == source_rings):
+            return values[..., :self.grid.n_rings, :]
+        return values
+
     def _correlate(self, real_rings, template_harmonics):
         g = self.grid
         prefix = real_rings.shape[:-2]
@@ -458,6 +501,7 @@ class PolarRingScorer:
         if shift_chunk_size < 1:
             raise ValueError("shift_chunk_size must be positive")
         y = self.resample_particles(particles) if particle_rings is None else particle_rings
+        y = self._slice_active_rings(y)
         if y.ndim != 3 or y.shape[1:] != (g.n_rings,g.n_phi) or not y.is_complex() or y.device != g.coords.device or not bool(torch.isfinite(y).all()):
             raise ValueError("particle_rings must be finite complex [N,Nr,Nphi] on grid device")
         if ctf is not None and ctf_params is not None:
@@ -465,6 +509,7 @@ class PolarRingScorer:
         c = (torch.ones_like(y.real) if ctf_params is None else
              evaluate_ctf(torch.as_tensor(ctf_params,device=y.device,dtype=y.real.dtype),g.coords.reshape(-1,2),g.box_size).reshape(-1,g.n_rings,g.n_phi)) if ctf is None else torch.as_tensor(ctf,device=y.device)
         w = torch.ones_like(y.real) if weights is None else torch.as_tensor(weights,device=y.device,dtype=y.real.dtype)
+        c,w = self._slice_active_rings(c),self._slice_active_rings(w)
         c,w = torch.broadcast_to(c,y.shape),torch.broadcast_to(w,y.shape)
         if not bool(torch.isfinite(c).all()) or not bool(torch.isfinite(w).all()) or not bool((w>=0).all()):
             raise ValueError("CTF must be finite and weights finite nonnegative")
@@ -573,6 +618,7 @@ class PolarRingScorer:
             raise ValueError("shift_chunk_size must be a positive integer")
         g = self.grid
         y = self.resample_particles(particles) if particle_rings is None else particle_rings
+        y = self._slice_active_rings(y)
         gpu_validation = y.is_cuda and triton is not None
         if (y.ndim != 3 or y.shape[1:] != (g.n_rings,g.n_phi) or not y.is_complex()
                 or y.device != g.coords.device
@@ -584,6 +630,7 @@ class PolarRingScorer:
              evaluate_ctf(torch.as_tensor(ctf_params,device=y.device,dtype=y.real.dtype),
                           g.coords.reshape(-1,2),g.box_size).reshape(-1,g.n_rings,g.n_phi)) if ctf is None else torch.as_tensor(ctf,device=y.device)
         w = torch.ones_like(y.real) if weights is None else torch.as_tensor(weights,device=y.device,dtype=y.real.dtype)
+        c,w = self._slice_active_rings(c),self._slice_active_rings(w)
         c,w = torch.broadcast_to(c,y.shape),torch.broadcast_to(w,y.shape)
         if not gpu_validation and (not bool(torch.isfinite(c).all()) or not bool(torch.isfinite(w).all()) or not bool((w>=0).all())):
             raise ValueError("CTF must be finite and weights finite nonnegative")

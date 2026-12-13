@@ -1,6 +1,6 @@
 # TritonCryoEM (`v0.2.1`)
 
-**English | [中文文档 (README_ZH.md)](README_ZH.md) | [Version Roadmap (docs/ROADMAP.md)](docs/ROADMAP.md) | [Preprint PDF (bioRxiv Screening)](paper/TritonCryoEM_bioRxiv_Preprint.pdf)**
+**English | [中文文档 (README_ZH.md)](README_ZH.md) | [Operator Selection Guide (docs/OPERATOR_SELECTION_GUIDE.md)](docs/OPERATOR_SELECTION_GUIDE.md) | [Version Roadmap (docs/ROADMAP.md)](docs/ROADMAP.md) | [Preprint PDF (bioRxiv Screening)](paper/TritonCryoEM_bioRxiv_Preprint.pdf)**
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1AtxKD1TFsxyppoJvQfzZQDQEpY5BNyFt)
 [![Code DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25093950.svg)](https://doi.org/10.5281/zenodo.25093950)
@@ -31,7 +31,7 @@
 
 - **`v0.2.1` — Zero-prior `Ab-Initio`, Polar-Ring 1D FFT (`26.3×`) & 2D multi-GPU operators.**
   - **`--mode abinitio`:** Reconstructs an 80S initial volume from white noise (`64³ → 128³` Fourier SGD, `19.26 min`, `0.44 GiB` VRAM on RX 9070 XT) at **`3.05°` median pose error** on 4,096 `EMPIAR-10028` particles (**`89.1%–92.0% < 12°`**).
-  - **`PolarRingScorer` (`polar_ring_fft.py`):** Factors out $\alpha \in SO(2)$ while preserving full `0..2L` astigmatic CTF energy harmonics. Across 8 `(N, V)` points (`N ∈ {256, 1000} × V ∈ {256, 1024, 4096, 16384}`, $Q=3$, `PDB 1ATP`), pure scoring reaches **`52.3 ns / (particle · view)`** (`14.68 GPose·ptcl/s`, $R^2 = 0.997$) — **`26.3×` faster asymptotically** than equal-accuracy `hipBLASLt` Cartesian `A=128 FP16` (`1,377.3 ns`). At $V = 16,384$, the resident bank takes **`0.914 GB` (`FP16`)** vs `153.6–307.2 GB` unchunked Cartesian; 3D template rebuild (`~2.39 s` vs `0.86 s` scoring) is targeted next via active `R_t` truncation, Dual Brick-CSR / Wigner `d` synthesis, and `radial-SVD`.
+  - **`PolarRingScorer` & Dual Brick-CSR Builder (`polar_ring_fft.py`, `polar_template_builder.py`):** Factors out $\alpha \in SO(2)$ while preserving full `0..2L` astigmatic CTF energy harmonics. Across 8 `(N, V)` points (`N ∈ {256, 1000} × V ∈ {256, 1024, 4096, 16384}`, $Q=3$, `PDB 1ATP`), pure scoring reaches **`52.3 ns / (particle · view)`** (`14.68 GPose·ptcl/s`, $R^2 = 0.997$) — **`26.3×` faster asymptotically** than equal-accuracy `hipBLASLt` Cartesian `A=128 FP16` (`1,377.3 ns`). At $V = 16,384$, the resident bank takes **`0.914 GB` (`FP16`)** vs `153.6–307.2 GB` unchunked Cartesian, while the adjoint **Dual Brick-CSR 3D template builder** (`0` VGPR spills) cuts full `16,384`-view 3D template construction from `2.71 s` down to **`0.557 s` (`cubic`, `401 ms` core) / `0.329 s` (`linear`, `160 ms` core)**.
   - **`triton_cryoem.distributed`:** 2D `(Particle × Pose)` sharding plus `ActiveFourierSphere` and `PeriodicSphereMStepReducer` (*49 `Gloo` & GPU tests pass; multi-card speedups unmeasured on our 1-GPU host*; heterogeneous pool blueprint in [`docs/ASYNC_HETEROGENEOUS_ARCHITECTURE.md`](docs/ASYNC_HETEROGENEOUS_ARCHITECTURE.md)).
 
 ![Figure 5 — TritonCryoEM v0.2.0 Cryo-EM Refinement & Membrane Workflow](figures/v020/fig_v020_refinement_workflow.png)
@@ -258,7 +258,7 @@ reconstructed_map = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 ### Developer Test Commands
 
 ```bash
-# Run full unit, Polar-Ring, multi-GPU & repo hygiene suite (482 tests + 3 subtests)
+# Run full unit, Polar-Ring, Dual Brick-CSR, multi-GPU & repo hygiene suite
 pytest tests/ -v
 
 # Run 5-box operator benchmark from a cloned dev environment
@@ -281,14 +281,16 @@ triton-cryoem/
 ├── triton_cryoem/                       # Importable Python package (`import triton_cryoem`)
 │   ├── kernels.py                       # Core Triton E-step, M-step, oversampled & 3D Wiener operators
 │   ├── ab_initio.py & ab_initio_bounds.py # Zero-prior Fourier-SGD Ab-Initio & finite-bank bounds
-│   ├── polar_ring_fft.py                # SO(3)/SO(2) Polar-Ring 1D FFT, Flash-Decoding WMMA & FTK shifts
+│   ├── polar_ring_fft.py & polar_template_builder.py
+│   │                                    # SO(3)/SO(2) Polar-Ring FFT, Dual Brick-CSR 3D builder & FTK shifts
 │   ├── distributed.py                   # 2D multi-GPU sharding, ActiveFourierSphere & periodic-k M-step
 │   ├── refinement_v2.py                 # Multi-scale Refine3D, Bayesian weighting, CtfRefine & In-VRAM FP64
 │   ├── symmetry.py                      # 133 point-group settings, axis detection & cubic folding
 │   ├── math_tools.py                    # Detergent micelle suppression, radial whitening & compact caches
 │   ├── math_tools_nextgen.py            # CPU reference operators for v0.3.0 Ewald & conformational kernels
 │   └── relion_bridge.py                 # Drop-in RELION 4/5 STAR parser, Ab-Initio & multi-GPU CLI
-├── docs/                                # Roadmaps, heterogeneous pool blueprint & Roofline reports
+├── docs/                                # Workflow guides, roadmaps, pool blueprint & Roofline reports
+│   ├── OPERATOR_SELECTION_GUIDE*.md     # Step-by-step operator recipes for large, small & membrane targets
 │   ├── ROADMAP.md / ROADMAP_ZH.md       # Release-by-release milestones & v0.2.x / v0.3.0 plan
 │   ├── ASYNC_HETEROGENEOUS_ARCHITECTURE*.md # Decoupled heterogeneous campus/lab GPU pool blueprint
 │   └── BENCHMARK_REPORT.md / _ZH.md     # Full Roofline, ISA & operator technical reports
