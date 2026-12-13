@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "triton-cryoem"
-version = "0.1.2"
+version = "0.2.0"
 description = "Zero-C++-build cross-platform OpenAI Triton operators for Cryo-EM 3D Fourier E-M refinement across AMD ROCm and NVIDIA CUDA"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
-  { name = "TritonCryoEM Contributors" }
+  { name = "Gongyu Liu", email = "m1yahanya.yu@gmail.com" },
+  { name = "Ziyang Zhang" },
 ]
 keywords = ["cryo-EM", "triton", "rocm", "cuda", "3D-reconstruction", "fourier-slice"]
 classifiers = [
@@ -28,7 +29,11 @@ dependencies = [
   "numpy>=1.24",
   "torch>=2.2",
   "triton>=3.0",
+  "mrcfile>=1.5",
 ]
+
+[project.scripts]
+triton-cryoem-relion = "triton_cryoem.relion_bridge:main"
 
 [project.optional-dependencies]
 dev = [
@@ -44,3 +49,16 @@ py-modules = ["triton_cryoem_kernels"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+# PEP 621 author entries support name/email; affiliations and ORCIDs live here
+# and in CITATION.cff so the package metadata remains standards-compliant.
+[[tool.triton-cryoem.authors]]
+name = "Gongyu Liu"
+affiliation = "Independent Researcher, Beijing, China"
+orcid = "https://orcid.org/0009-0003-3700-0290"
+email = "m1yahanya.yu@gmail.com"
+
+[[tool.triton-cryoem.authors]]
+name = "Ziyang Zhang"
+affiliation = "Department of Chemistry, Southern University of Science and Technology, Shenzhen 518055, China"
+orcid = "https://orcid.org/0009-0005-4728-923X"

@@ -99,76 +99,76 @@ def style_ax(ax: plt.Axes, grid_axis: str = "y") -> None:
 # Figure 1: Dual-Agent Architecture & D=192 Sub-Stack Validation
 # ---------------------------------------------------------------------------
 def build_figure_1(emp: dict) -> None:
-    fig = plt.figure(figsize=(12.4, 6.3), dpi=300)
+    fig = plt.figure(figsize=(13.2, 6.45), dpi=300)
     gs = GridSpec(
         2, 3, figure=fig,
-        width_ratios=[1.16, 1.03, 1.13],
+        width_ratios=[1.30, 1.00, 1.12],
         height_ratios=[1.10, 0.96],
-        wspace=0.28, hspace=0.33,
-        left=0.025, right=0.932, top=0.93, bottom=0.09,
+        wspace=0.27, hspace=0.33,
+        left=0.022, right=0.935, top=0.93, bottom=0.09,
     )
 
     ax_a = fig.add_subplot(gs[:, 0])
     ax_a.set_xlim(0, 100)
     ax_a.set_ylim(0, 100)
     ax_a.axis("off")
-    ax_a.text(0, 99.8, "a   Referee-Isolated Synthesis & Cross-Vendor Pipeline",
-              fontsize=10.4, fontweight="bold", va="top", ha="left", color=C_TEXT)
+    ax_a.text(0.5, 99.8, "a   Referee-Isolated Architecture & Cross-Vendor Pipeline",
+              fontsize=10.2, fontweight="bold", va="top", ha="left", color=C_TEXT)
 
-    def draw_box(x, y, w, h, title, lines, fc, ec, title_color=C_TEXT, lw=1.35, fs_title=8.3, fs_body=7.7, line_step=3.55):
+    def draw_box(x, y, w, h, title, lines, fc, ec, title_color=C_TEXT, lw=1.35, fs_title=7.75, fs_body=6.85, line_step=3.45):
         box = mpatches.FancyBboxPatch(
-            (x, y), w, h, boxstyle="round,pad=0.55,rounding_size=2.0",
+            (x, y), w, h, boxstyle="round,pad=0.45,rounding_size=2.0",
             facecolor=fc, edgecolor=ec, linewidth=lw,
         )
         ax_a.add_patch(box)
-        ax_a.text(x + w / 2, y + h - 2.0, title, fontsize=fs_title, fontweight="bold",
+        ax_a.text(x + w / 2, y + h - 1.9, title, fontsize=fs_title, fontweight="bold",
                   ha="center", va="top", color=title_color)
         for idx, ln in enumerate(lines):
-            ax_a.text(x + w / 2, y + h - 5.8 - idx * line_step, ln, fontsize=fs_body,
+            ax_a.text(x + w / 2, y + h - 5.6 - idx * line_step, ln, fontsize=fs_body,
                       ha="center", va="top", color=C_TEXT)
 
-    draw_box(1.5, 78.5, 46.0, 15.2, "Mathematical Architect (Astra)",
-             ["Fourier slice & Friedel contract", "8-coeff Cartesian astigmatic CTF", "SPEC.md (SHA-256 locked)"],
+    draw_box(1.0, 78.5, 47.0, 15.2, "Mathematical Contract",
+             ["Fourier slice & Friedel symmetry", "8-coeff astigmatic CTF model", "SPEC.md (SHA-256 locked)"],
              "#F4F7FA", C_RAMP1, C_RAMP0)
-    draw_box(52.5, 78.5, 46.0, 15.2, "Physics Referee (Carbon)",
-             ["<P V, Y>_R = <V, P* Y>_R", "24-pose chiral SO(3) oracle", "Locked cryo_bench_harness.py"],
+    draw_box(52.0, 78.5, 47.0, 15.2, "Independent Physics Referee",
+             ["<P V, Y>_R = <V, P* Y>_R", "24-pose chiral SO(3) oracle", "cryo_bench_harness.py (locked)"],
              "#FDF8F2", C_ACC1, "#8A561E")
 
-    ax_a.annotate("", xy=(52.3, 86.1), xytext=(47.7, 86.1),
+    ax_a.annotate("", xy=(51.8, 86.1), xytext=(48.2, 86.1),
                   arrowprops=dict(arrowstyle="<->", color=C_RAMP0, lw=1.4))
 
-    draw_box(1.5, 52.0, 97.0, 21.0, "Single-Source Python / Triton Kernels (Zero C++ Build)",
+    draw_box(1.0, 52.0, 98.0, 21.0, "Single-Source Python / Triton Kernels (Zero C++ Build)",
              ["1. Fused E-Step: 2D Morton order + M pose-shared slices +",
               "   hoisted CTF & shifts (avoids [N, M, D, H] 4D tensor)",
-              "2. Lock-Free M-Step: O(N D^2) plane-to-brick CSR Gather +",
+              "2. Lock-Free M-Step: O(N·D²) plane-to-brick CSR Gather +",
               "   kx = 0 Hermitian symmetry (0 interior core atomics)",
-              "3. Compile-time hooks: HAS_SHIFTS, 1x cubic & v0.1.2 dispatch"],
-             C_NAVY_BG, C_RAMP0, C_RAMP0, lw=1.5, fs_body=7.55, line_step=3.35)
+              "3. Compile-time hooks: HAS_SHIFTS, 1× cubic & auto-dispatch"],
+             C_NAVY_BG, C_RAMP0, C_RAMP0, lw=1.5, fs_title=8.0, fs_body=7.15, line_step=3.32)
 
-    ax_a.annotate("", xy=(49, 73.5), xytext=(25, 78.3),
+    ax_a.annotate("", xy=(49, 73.5), xytext=(24.5, 78.3),
                   arrowprops=dict(arrowstyle="->", color=C_RAMP1, lw=1.3))
-    ax_a.annotate("", xy=(51, 73.5), xytext=(75, 78.3),
+    ax_a.annotate("", xy=(51, 73.5), xytext=(75.5, 78.3),
                   arrowprops=dict(arrowstyle="->", color=C_ACC1, lw=1.3))
 
-    draw_box(1.5, 25.0, 46.0, 21.0, "AMD ROCm (IS_HIP=True)",
-             ["MI50 (gfx906, Wave64 HBM2)", "780M (gfx1103) | 9070XT (gfx1201)", "waves_per_eu in {1, 2, 4}",
-              "9070 XT: 1144 GB/s (8 MiB)", "0 VGPR spills | 292 W (9070 XT)"],
-             "#EBF2F7", C_RAMP0, C_RAMP0, fs_title=8.0, fs_body=7.30, line_step=3.35)
-    draw_box(52.5, 25.0, 46.0, 21.0, "NVIDIA CUDA (IS_HIP=False)",
-             ["T4 (sm_75) | 4060Ti/4080/4090", "RTX 5090 x2 (Linux & Win11)", "Omit waves_per_eu; stages {1,2}",
-              "4 -> 32 -> 64 -> 72 -> 96 MiB L2", "0 kernel source edits (8 GPUs)"],
-             "#FBF4EC", C_ACC1, "#8A561E", fs_title=8.0, fs_body=7.30, line_step=3.35)
+    draw_box(1.0, 25.0, 47.0, 21.0, "AMD ROCm (IS_HIP=True)",
+             ["MI50 (gfx906, Wave64 HBM2)", "780M (gfx1103) | 9070 XT", "waves_per_eu in {1, 2, 4}",
+              "9070 XT: 1144 GB/s (8 MiB)", "0 VGPR spills | 292 W"],
+             "#EBF2F7", C_RAMP0, C_RAMP0, fs_title=7.7, fs_body=6.80, line_step=3.32)
+    draw_box(52.0, 25.0, 47.0, 21.0, "NVIDIA CUDA (IS_HIP=False)",
+             ["T4 (sm_75) | 4060Ti / 4080 / 4090", "RTX 5090 ×2 (Linux & Win11)", "Omit waves_per_eu; stages {1,2}",
+              "4 / 32 / 64 / 72 / 96 MiB L2", "0 kernel source edits (8 GPUs)"],
+             "#FBF4EC", C_ACC1, "#8A561E", fs_title=7.7, fs_body=6.80, line_step=3.32)
 
-    ax_a.annotate("", xy=(25, 46.3), xytext=(42, 51.8),
+    ax_a.annotate("", xy=(24.5, 46.3), xytext=(42, 51.8),
                   arrowprops=dict(arrowstyle="->", color=C_RAMP0, lw=1.4))
-    ax_a.annotate("", xy=(75, 46.3), xytext=(58, 51.8),
+    ax_a.annotate("", xy=(75.5, 46.3), xytext=(58, 51.8),
                   arrowprops=dict(arrowstyle="->", color=C_ACC1, lw=1.4))
 
-    draw_box(1.5, 2.5, 97.0, 17.0, "Verified 8-GPU / 6-Architecture Equivalence",
-             ["FP32 Adjointness: eps_norm <= 5.3e-9 (eps_pair <= 9.3e-8 corr.)",
+    draw_box(1.0, 2.5, 98.0, 17.0, "Verified 8-GPU / 6-Architecture Equivalence",
+             ["FP32 Adjointness: eps_norm <= 5.3e-9 (eps_pair <= 9.3e-8)",
               "Chiral Benchmark (SNR=0.2): 100.0% SO(3) recovery (9 systems)",
               "EMPIAR-10028 80S: D=192 7.23 Å | Full D=360 FSC_true = 3.35 Å"],
-             "#F5F1F7", C_ACC2, "#5E3562", fs_body=7.45, line_step=3.55)
+             "#F5F1F7", C_ACC2, "#5E3562", fs_title=8.0, fs_body=7.10, line_step=3.50)
 
     ax_a.annotate("", xy=(38, 19.8), xytext=(25, 24.8),
                   arrowprops=dict(arrowstyle="->", color=C_ACC2, lw=1.3))
@@ -268,7 +268,8 @@ def build_figure_1(emp: dict) -> None:
                       ha="center", fontsize=8.2, fontweight="bold", color=C_RAMP0)
     ax_e.set_xticks(iters)
     ax_e.set_xticklabels(["Iter 0\n(Perturb)", "Iter 1\n(±4.0°)", "Iter 2\n(±2.2°)", "Iter 3\n(±1.1°)"])
-    ax_e.set_ylim(0.8, 4.15)
+    ax_e.set_xlim(-0.32, 3.28)
+    ax_e.set_ylim(0.8, 4.18)
     ax_e.set_ylabel("Median dev. from supplied poses (°)", color=C_RAMP0)
     ax_e.set_title("e   Local SO(3) Pose Recovery Trajectory", loc="left", pad=6)
 
@@ -276,17 +277,19 @@ def build_figure_1(emp: dict) -> None:
     ax_e2.spines["top"].set_visible(False)
     ax_e2.plot(iters, res_A, marker="s", markersize=6.0, linewidth=2.0, linestyle="--", color=C_ACC1,
                label="Half-map FSC0.143 (Å)")
-    for x_i, r_i in zip(iters, res_A):
-        ax_e2.annotate(f"{r_i:.2f} Å", (x_i, r_i), textcoords="offset points", xytext=(0, -13),
-                       ha="center", fontsize=8.1, fontweight="bold", color="#8A561E")
-    ax_e2.set_ylim(7.5, 10.95)
+    for idx_i, (x_i, r_i) in enumerate(zip(iters, res_A)):
+        dy_pt = 9 if idx_i == 0 else -13
+        dx_pt = 8 if idx_i == 0 else 0
+        ax_e2.annotate(f"{r_i:.2f} Å", (x_i, r_i), textcoords="offset points", xytext=(dx_pt, dy_pt),
+                       ha="center", fontsize=8.0, fontweight="bold", color="#8A561E")
+    ax_e2.set_ylim(7.5, 10.98)
     ax_e2.invert_yaxis()
     ax_e2.set_ylabel("Half-map FSC0.143 (Å; inverted)", color="#8A561E")
 
     lines1, labels1 = ax_e.get_legend_handles_labels()
     lines2, labels2 = ax_e2.get_legend_handles_labels()
     ax_e.legend(lines1 + lines2, labels1 + labels2, loc="lower left", frameon=True,
-                facecolor="white", edgecolor=C_CTX, fontsize=7.6)
+                facecolor="white", framealpha=0.94, edgecolor=C_CTX, fontsize=7.5)
 
     for ext in ("png", "pdf"):
         fig.savefig(FIG_DIR / f"fig1_overview_and_80S_ribosome.{ext}", dpi=300, bbox_inches="tight", pad_inches=0.06)

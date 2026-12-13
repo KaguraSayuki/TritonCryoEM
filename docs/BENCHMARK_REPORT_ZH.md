@@ -43,7 +43,7 @@
 
 ### 七卡（八套独立系统）× 五代架构裸金属 + 云端扩展横评（`APU 核显 -> 4 -> 32 -> 64 -> 72 -> 96 MiB` 缓存天梯）
 
-通过一键跨卡测速包在同一把 SHA-256 锁定物理裁判（`746AA49B...`）下的实测回传，评测矩阵已覆盖横跨两家厂商、五代 GPU 微架构的 **7 款代表性 GPU（8 套独立软硬件系统）**（原始 JSON 统一归档于 [`benchmarks/results/`](benchmarks/results/)，完整 110 行明细见 [`benchmarks/MULTI_GPU_MATRIX.md`](benchmarks/MULTI_GPU_MATRIX.md)）：
+通过一键跨卡测速包在同一把 SHA-256 锁定物理裁判（`746AA49B...`）下的实测回传，评测矩阵已覆盖横跨两家厂商、五代 GPU 微架构的 **7 款代表性 GPU（8 套独立软硬件系统）**（原始 JSON 统一归档于 [`benchmarks/results/`](../benchmarks/results/)，完整 110 行明细见 [`benchmarks/MULTI_GPU_MATRIX.md`](../benchmarks/MULTI_GPU_MATRIX.md)）：
 
 | 显卡平台 | 微架构与计算单元 | 片上 L2/LLC | 实测 8 MiB 缓存带宽 | 实测 512 MiB 显存带宽 | 实测平均 / 峰值满载功耗 | `D=192` V2 E / M (ms) | `D=192` 每 `$1k` MSRP 吞吐 | GPU FP32 伴随误差 $\varepsilon_{\text{pair}}$ |
 |---|---|---:|---:|---:|---:|---:|---:|---:|

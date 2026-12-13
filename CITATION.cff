@@ -2,13 +2,21 @@ cff-version: 1.2.0
 title: "TritonCryoEM: Cross-Platform Fused Fourier E-M Refinement Operators for Cryo-EM 3D Reconstruction across AMD ROCm and NVIDIA CUDA"
 message: "If you use TritonCryoEM in your research or software, please cite it using the metadata below."
 type: software
-version: 0.1.2
+version: 0.2.0
 doi: "10.5281/zenodo.25093950"
 date-released: "2026-12-12"
 license: MIT
 repository-code: "https://github.com/M1yahanya-Yu/TritonCryoEM"
 authors:
-  - name: "TritonCryoEM Research Team"
+  - given-names: "Gongyu"
+    family-names: "Liu"
+    affiliation: "Independent Researcher, Beijing, China"
+    orcid: "https://orcid.org/0009-0003-3700-0290"
+    email: "m1yahanya.yu@gmail.com"
+  - given-names: "Ziyang"
+    family-names: "Zhang"
+    affiliation: "Department of Chemistry, Southern University of Science and Technology, Shenzhen 518055, China"
+    orcid: "https://orcid.org/0009-0005-4728-923X"
 keywords:
   - cryo-EM
   - 3D Fourier reconstruction

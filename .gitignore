@@ -30,7 +30,9 @@ friend_benchmark_kit/benchmark_results_*.json
 triton_cryoem_t4_bundle.tar.gz
 figures/candidates_80S/
 显卡表现/
-paper/
+paper/*
+!paper/TritonCryoEM_bioRxiv_Preprint.pdf
+reports/
 results_empiar10028/full94k_coot_3j79/_*
 results_empiar10028/full94k_coot_3j79/aromatic_helix_coot_w*.pdb
 
