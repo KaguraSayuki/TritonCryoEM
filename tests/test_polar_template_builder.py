@@ -23,6 +23,34 @@ from triton_cryoem.polar_template_builder import (
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/ROCm")
 
 
+@GPU
+@pytest.mark.parametrize("rings", [4,15,23,33,35,50])
+def test_full_view_bank_radial_boundaries(rings):
+    """Exercise odd CSR tails, the 32-ring boundary and production FP16 banks."""
+    import time
+    volume = _phantom(128)
+    grid = PolarRingGrid(128,bandlimit=63,n_phi=256,n_rings=rings,
+                         radius=rings,device="cuda")
+    frames = grid.fibonacci_frames(4096)
+    v = volume.to(device="cuda",dtype=torch.complex64)
+    bank = build_polar_template_bank(v,frames,grid,matrix_dtype=torch.float16)
+    torch.cuda.synchronize()
+    elapsed = []
+    for _ in range(3):
+        start = time.perf_counter()
+        bank = build_polar_template_bank(v,frames,grid,matrix_dtype=torch.float16)
+        torch.cuda.synchronize()
+        elapsed.append(time.perf_counter()-start)
+    # Check separated CSR locations, not just the first view or a small bank.
+    ids = torch.tensor([0,31,1023,2048,4095],device="cuda")
+    expected_g,expected_h,_,_ = _oracle(volume,frames[ids].cpu().double(),_copy_grid(grid))
+    assert _relative(bank.g[:,:,ids],expected_g) < 1e-3
+    assert _relative(bank.h_even[:,:,ids],expected_h) < 1e-3
+    assert torch.isfinite(bank.template_truncation_norm).all()
+    if rings == 33:
+        assert sorted(elapsed)[1] < .1, elapsed
+
+
 def _phantom(d=24):
     axis = torch.arange(d, dtype=torch.float64) - d // 2
     z, y, x = torch.meshgrid(axis, axis, axis, indexing="ij")

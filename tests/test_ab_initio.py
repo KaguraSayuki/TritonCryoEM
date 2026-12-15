@@ -21,6 +21,167 @@ from triton_cryoem import ab_initio as a
 from triton_cryoem.symmetry import build_point_group, fold_poses_to_asymmetric_unit
 
 
+@pytest.mark.parametrize("bad", [-1,True,1.5])
+def test_recenter_interval_validation(bad):
+    with pytest.raises(ValueError,match="recenter_interval"):
+        a.AbInitioConfig(box_size=16,recenter_interval=bad)
+
+
+def test_periodic_recenter_preserves_support_and_crossing_boundary():
+    d = 32
+    axis = torch.arange(d,dtype=torch.float64)
+    distance = torch.remainder(axis-30.5+d/2,d)-d/2
+    rho = torch.exp(-(distance[:,None,None]**2+distance[None,:,None]**2+distance[None,None,:]**2)/8)
+    volume = torch.fft.rfftn(torch.fft.ifftshift(rho))
+    k = torch.fft.fftfreq(d)*d
+    z,y,x = torch.meshgrid(k,k,torch.arange(d//2+1,dtype=k.dtype),indexing="ij")
+    support = x*x+y*y+z*z < 100
+    volume *= support
+    centered,shift = a.recenter_fourier_volume(volume)
+    torch.testing.assert_close(shift,torch.full((3,),-14.5,dtype=shift.dtype),atol=.02,rtol=0)
+    torch.testing.assert_close(centered.abs(),volume.abs(),atol=1e-12,rtol=1e-12)
+    assert torch.count_nonzero(centered[~support]) == 0
+    again,residual = a.recenter_fourier_volume(centered)
+    assert residual.abs().max() < .02
+    torch.testing.assert_close(again.abs(),volume.abs(),atol=1e-12,rtol=1e-12)
+
+
+def test_recenter_ignores_untrained_high_frequency_noise():
+    d = 32
+    axis = torch.arange(d,dtype=torch.float64)-23
+    rho = torch.exp(-(axis[:,None,None]**2+axis[None,:,None]**2+axis[None,None,:]**2)/12)
+    volume = torch.fft.rfftn(torch.fft.ifftshift(rho))
+    k = torch.fft.fftfreq(d)*d
+    z,y,x = torch.meshgrid(k,k,torch.arange(d//2+1,dtype=k.dtype),indexing="ij")
+    low = x*x+y*y+z*z <= 36
+    noise = torch.fft.rfftn(torch.randn((d,)*3,generator=torch.Generator().manual_seed(23),dtype=torch.float64))
+    noisy = volume*low+noise*(~low)*100
+    _,expected = a.recenter_fourier_volume(volume*low,radius=6)
+    _,actual = a.recenter_fourier_volume(noisy,radius=6)
+    torch.testing.assert_close(actual,expected,atol=1e-10,rtol=0)
+    assert actual.abs().min() > 6
+
+
+def test_solvent_baseline_support_is_invariant_to_zero_dc_convention():
+    rho = torch.zeros((16,)*3,dtype=torch.float64)
+    rho[8,8,8],rho[8,8,9] = 2.,-1.
+    expected = rho.clone();expected[8,8,9] = -.1
+    physical = _fourier(rho)
+    zero_dc = physical.clone();zero_dc[0,0,0] = 0
+    offset = physical.clone();offset[0,0,0] += 100*16**3
+    for volume in (physical,zero_dc,offset):
+        result = a.apply_spherical_support(volume,4,2,.1,zero_dc=False)
+        actual = torch.fft.fftshift(torch.fft.irfftn(result,s=(16,)*3))
+        torch.testing.assert_close(actual,expected,atol=2e-13,rtol=1e-12)
+    truncated = a.apply_spherical_support(zero_dc,4,2,.1,frequency_radius=3)
+    k = torch.fft.fftfreq(16)*16
+    z,y,x = torch.meshgrid(k,k,torch.arange(9,dtype=k.dtype),indexing="ij")
+    assert torch.count_nonzero(truncated[x*x+y*y+z*z>9]) == 0
+    assert truncated[0,0,0] == 0
+
+
+def test_support_centroid_ignores_large_outer_solvent_peak():
+    d=32;axis=torch.arange(d,dtype=torch.float64)-d//2
+    z,y,x=torch.meshgrid(axis,axis,axis,indexing="ij")
+    rho=torch.exp(-((x-2)**2+(y+1)**2+(z-1)**2)/3)
+    outside=rho.clone();outside[2,2,2]=10000
+    _,expected=a.recenter_fourier_volume(_fourier(rho),support_radius=8)
+    _,actual=a.recenter_fourier_volume(_fourier(outside),support_radius=8)
+    torch.testing.assert_close(actual,expected,atol=1e-9,rtol=0)
+
+
+@pytest.mark.parametrize("kwargs",[{'support_radius':0},{'support_radius':7,'support_soft_edge':2},
+                                  {'support_soft_edge':-1},{'solvent_clamp_negative':-0.1},
+                                  {'solvent_clamp_negative':1.1}])
+def test_support_configuration_validation(kwargs):
+    with pytest.raises(ValueError):a.AbInitioConfig(box_size=16,**kwargs)
+
+
+def test_alignment_whitening_keeps_mstep_observations_raw_and_shift_bases(monkeypatch):
+    coords=a.fourier_coordinates(16,3)
+    data=torch.randn((2,len(coords)),generator=torch.Generator().manual_seed(51),dtype=torch.complex64)
+    bases=torch.tensor([[4.,-3.],[-2.,5.]])
+    cfg=a.AbInitioConfig(box_size=16,iterations=1,batch_size=2,n_global_rotations=8,top_b=1,
+        initial_radius=3,final_radius=3,device='cpu',backend='torch',coarse_search_method='polar_fft',
+        local_step_deg=0,local_cone_radius_deg=0,shift_half_width=0,global_shift_half_width=0,
+        posterior_top_k=1,final_global_assignment=False)
+    observed=[];gradient=a._gradient
+    def capture(volume,y,*args,**kwargs):
+        observed.append(y.clone());return gradient(volume,y,*args,**kwargs)
+    monkeypatch.setattr(a,'_gradient',capture)
+    for precision in (None,torch.tensor([0.,0.,.5,2.,1.,1.,1.,1.,1.])):
+        result=a.run_ab_initio_reconstruction(data,coords,config=cfg,base_shifts=bases,alignment_precision=precision)
+        torch.testing.assert_close(result.shifts,bases,atol=0,rtol=0)
+    torch.testing.assert_close(observed[0],observed[1],atol=0,rtol=0)
+
+
+def test_checkpoint_resume_preserves_rng_momentum_and_particle_assignments():
+    import copy
+    coords=a.fourier_coordinates(16,3)
+    images=torch.randn((5,len(coords)),generator=torch.Generator().manual_seed(19),dtype=torch.complex64)
+    cfg=a.AbInitioConfig(box_size=16,iterations=4,batch_size=3,n_global_rotations=8,top_b=1,
+        initial_radius=3,final_radius=3,device='cpu',backend='torch',local_step_deg=0,
+        local_cone_radius_deg=0,shift_half_width=0,global_shift_half_width=0,posterior_top_k=1,
+        recenter_interval=1,support_radius=4,support_soft_edge=2,solvent_clamp_negative=.1,
+        final_global_assignment=False)
+    saved=[]
+    def checkpoint(state):
+        if state['next_iteration']==2:saved.append(copy.deepcopy(state))
+    full=a.run_ab_initio_reconstruction(images,coords,config=cfg,state_callback=checkpoint)
+    resumed=a.run_ab_initio_reconstruction(images,coords,config=cfg,resume_state=saved[0])
+    for key in ('volume_fourier','rotations','shifts'):
+        torch.testing.assert_close(getattr(resumed,key),getattr(full,key),atol=0,rtol=0)
+    assert len(resumed.trajectory)==len(full.trajectory)==4
+
+
+def test_skip_final_assignment_avoids_full_dataset_reads(monkeypatch):
+    coords = a.fourier_coordinates(16,3)
+    data = torch.randn((7,len(coords)),generator=torch.Generator().manual_seed(9),dtype=torch.complex64)
+    calls = []
+    def loader(ids,active):
+        calls.append(len(ids))
+        lookup = {tuple(c):i for i,c in enumerate(coords.tolist())}
+        return data[ids][:,[lookup[tuple(c)] for c in active.tolist()]]
+    cfg = a.AbInitioConfig(box_size=16,iterations=2,batch_size=3,n_global_rotations=8,
+        top_b=1,initial_radius=3,final_radius=3,device="cpu",backend="torch",
+        local_step_deg=0,local_cone_radius_deg=0,shift_half_width=0,
+        global_shift_half_width=0,posterior_top_k=1,final_global_assignment=False,recenter_interval=1)
+    update = a._symmetry_aware_update
+    def checked_update(volume,*args,**kwargs):
+        assert torch.count_nonzero(volume[8]) == 0
+        assert torch.count_nonzero(volume[:,8]) == 0
+        assert torch.count_nonzero(volume[:,:,-1]) == 0
+        return update(volume,*args,**kwargs)
+    monkeypatch.setattr(a,"_symmetry_aware_update",checked_update)
+    result = a.run_ab_initio_reconstruction(None,coords,config=cfg,particle_loader=loader,n_particles=7)
+    assert calls == [3,3,3]  # Calibration and exactly two SGD minibatches.
+    assert not result.diagnostics["final_global_assignment"]
+    assert result.diagnostics["final_mean_assignment_score"] is None
+    assert result.diagnostics["assigned_particle_count"] == 6
+
+
+def test_polar_radius_schedule_has_bounded_geometry_count():
+    assert {a._polar_radius_bucket(r,36) for r in range(4,37)} == {4.,8.,16.,24.,32.,36.}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(),reason="requires CUDA/ROCm")
+def test_gpu_polar_abinitio_uses_fp16_online_builder(monkeypatch):
+    from triton_cryoem.polar_ring_fft import PolarRingGrid,PolarRingScorer
+    grid = PolarRingGrid(16,radius=4,device="cuda")
+    frames = grid.fibonacci_frames(5)
+    volume = _fourier(_phantom()).cfloat().cuda()
+    coords = a.fourier_coordinates(16,4,device="cuda")
+    images = a.project_fourier(volume,frames[[1,3]],coords)
+    def forbidden(*args,**kwargs):
+        raise AssertionError("GPU proposals must not materialize the dense score bank")
+    monkeypatch.setattr(PolarRingScorer,"score",forbidden)
+    result = a.search_pose_bank(volume,images,coords,rotations=frames,top_b=1,
+                                method="polar_fft",backend="triton")
+    assert result["diagnostics"]["scoring"] == "online_lse_fp16"
+    assert result["diagnostics"]["fused_template_builder"]
+    assert torch.isfinite(result["scores"]).all()
+
+
 def test_package_exports_distributed_api():
     import triton_cryoem as package
     from triton_cryoem import distributed

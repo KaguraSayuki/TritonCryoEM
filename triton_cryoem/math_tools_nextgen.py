@@ -365,12 +365,22 @@ def rigid_tangents(coords: np.ndarray, grad: np.ndarray) -> np.ndarray:
 def rigid_transport_tangents(
     rho: np.ndarray,
     spacing: float | np.ndarray = 1.0,
+    *,
+    method: str = "rfft",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Discrete conserved-transport `se(3)` tangent basis (`N x 6`) and rigid velocity fields (`6 x 3 x grid`)."""
+    """Discrete conserved-transport `se(3)` tangents and velocity fields.
+
+    ``method="rfft"`` shares the four independent scalar flux transforms.
+    Both paths evaluate the periodic derivative in float64, zeroing each
+    even axis's own Nyquist bin (including the two uncompressed axes).
+    """
+    rho = np.asarray(rho, dtype=np.float64)
+    if rho.ndim != 3:
+        raise ValueError("rho must be three-dimensional")
     spacing_vec = np.broadcast_to(spacing, (3,))
     x, y, z = np.meshgrid(
         *[(np.arange(n) - 0.5 * (n - 1)) * float(h) for n, h in zip(rho.shape, spacing_vec)],
-        indexing="ij",
+        indexing="ij", sparse=(method == "rfft"),
     )
     velocity = np.zeros((6, 3) + rho.shape, dtype=np.float64)
     for i in range(3):
@@ -378,7 +388,28 @@ def rigid_transport_tangents(
     velocity[3, 1], velocity[3, 2] = -z, y
     velocity[4, 0], velocity[4, 2] = z, -x
     velocity[5, 0], velocity[5, 1] = -y, x
-    tau = transport_modes(rho, velocity, spacing_vec).reshape(6, -1).T
+    if method == "full":
+        tau = transport_modes(rho, velocity, spacing_vec).reshape(6, -1).T
+    elif method == "rfft":
+        axes = (1, 2, 3)
+        flux = np.stack((rho, rho*x, rho*y, rho*z))
+        r, rx, ry, rz = np.fft.rfftn(flux, axes=axes)
+        del flux
+        deriv = []
+        for axis, (n, h) in enumerate(zip(rho.shape, spacing_vec)):
+            freq = np.fft.rfftfreq if axis == 2 else np.fft.fftfreq
+            k = freq(n, d=float(h))
+            if n % 2 == 0:
+                k[n // 2] = 0.
+            shape = [1, 1, 1]
+            shape[axis] = -1
+            deriv.append((2j*np.pi*k).reshape(shape))
+        dx, dy, dz = deriv
+        modes = np.stack((-dx*r, -dy*r, -dz*r,
+                          dy*rz - dz*ry, dz*rx - dx*rz, dx*ry - dy*rx))
+        tau = np.fft.irfftn(modes, s=rho.shape, axes=axes).reshape(6, -1).T
+    else:
+        raise ValueError("method must be 'full' or 'rfft'")
     return tau, velocity
 
 

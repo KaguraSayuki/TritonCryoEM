@@ -22,6 +22,23 @@ def problem(dtype=torch.float64, device="cpu"):
     return scorer,y,shifts,ctf,weights
 
 
+@pytest.mark.parametrize("device,dtype", [("cpu", torch.float64),
+    pytest.param("cuda", torch.float32, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU unavailable"))])
+def test_shift_prior_is_in_global_lse_and_is_not_tempered(device,dtype):
+    scorer,y,shifts,ctf,weights = problem(dtype,device)
+    prior = -shifts.square().sum(-1)*13.
+    dense = scorer.score(None,particle_rings=y,shifts=shifts,ctf=ctf,weights=weights)/.7
+    dense += prior[:,:,None,None]
+    expected = PoseShardSummary.from_scores(dense.flatten(1),16)
+    actual = scorer.score_online_lse(None,particle_rings=y,shifts=shifts,ctf=ctf,
+        weights=weights,shift_log_prior=prior,temperature=.7,topk=16,
+        shift_chunk_size=3,view_chunk_size=2)
+    tol = 1e-11 if dtype==torch.float64 else .003
+    torch.testing.assert_close(actual.top_scores,expected.top_scores,atol=tol,rtol=tol)
+    torch.testing.assert_close(actual.lse,expected.lse,atol=tol,rtol=tol)
+    assert torch.equal(actual.top_indices,expected.top_indices)
+
+
 @pytest.mark.parametrize("shared",[False,True])
 def test_online_summary_chunks_ids_and_lse_match_dense(shared,monkeypatch):
     scorer,y,shifts,ctf,weights = problem()
@@ -338,3 +355,188 @@ def test_prepared_observations_with_inference_mode_grid():
         actual = scorer.score_online_lse(None,prepared_observations=prepared)
         torch.testing.assert_close(actual.top_indices,expected.top_indices)
         torch.testing.assert_close(actual.lse,expected.lse)
+
+
+@pytest.mark.parametrize("device",["cpu",pytest.param("cuda",marks=pytest.mark.skipif(
+    not torch.cuda.is_available(),reason="GPU unavailable"))])
+@pytest.mark.parametrize("shared_prior",[False,True])
+@pytest.mark.parametrize("q_count",[3,17])
+@pytest.mark.parametrize("sample_count",[15,16])
+def test_gumbel_global_topk_keeps_more_than_two_angles_and_exact_lse(device,shared_prior,q_count,sample_count):
+    # All 15 winners come from one (q,v). Keeping only its local Top-2
+    # cannot possibly reproduce this exact global sample or its threshold.
+    dtype = torch.float64 if device == "cpu" else torch.float32
+    grid = polar.PolarRingGrid(12,bandlimit=3,n_phi=16,n_rings=5,radius=3,
+                              device=device,dtype=dtype)
+    scorer = polar.PolarRingScorer(torch.zeros((12,12,7),device=device,
+        dtype=torch.complex128 if device=="cpu" else torch.complex64),
+        grid=grid,n_views=1,matrix_dtype=torch.float64 if device=="cpu" else torch.float16)
+    rings = torch.zeros((7,5,16),device=device,dtype=scorer._g.dtype)
+    shifts = torch.zeros((q_count,2),device=device,dtype=dtype)
+    prior = -100.*torch.arange(q_count,device=device,dtype=dtype)
+    if not shared_prior:
+        prior = prior.expand(len(rings),-1).clone()
+        prior[:,0] += torch.arange(len(rings),device=device,dtype=dtype)*.2
+    result,info = scorer.score_online_lse(None,particle_rings=rings,shifts=shifts,
+        shift_log_prior=prior,topk=sample_count,gumbel_seed=823,
+        shift_chunk_size=2 if q_count==3 else q_count,
+        return_diagnostics=True)
+    raw = prior.expand(len(rings),-1).repeat_interleave(16,dim=1).double()
+    offsets = torch.arange(raw.numel(),device=device,dtype=torch.int64).reshape_as(raw)
+    perturbed = raw+polar._philox_gumbel(823,offsets)
+    top = perturbed.topk(sample_count+1,dim=1)
+    torch.testing.assert_close(result.top_indices,top.indices[:,:sample_count])
+    assert bool((result.top_indices < 16).all())
+    torch.testing.assert_close(result.top_scores,raw.gather(1,result.top_indices),
+                               rtol=1e-6,atol=1e-6)
+    torch.testing.assert_close(result.lse,raw.logsumexp(1),rtol=1e-6,atol=1e-6)
+    torch.testing.assert_close(result.perturbed_scores,top.values[:,:sample_count],rtol=2e-6,atol=2e-6)
+    torch.testing.assert_close(result.threshold,top.values[:,sample_count]-raw.logsumexp(1),
+                               rtol=2e-6,atol=2e-6)
+    assert result.ht_weights.dtype == result.normalized_weights.dtype == torch.float64
+    torch.testing.assert_close(result.normalized_weights.sum(1),torch.ones_like(result.lse))
+    if device == "cuda":
+        assert info["fused_dft_online"] and info["peak_score_elements"] == 0
+
+
+@pytest.mark.parametrize("device",["cpu",pytest.param("cuda",marks=pytest.mark.skipif(
+    not torch.cuda.is_available(),reason="GPU unavailable"))])
+def test_gumbel_seed_chunk_invariance_and_additive_score_gauge(device):
+    scorer,y,shifts,ctf,weights = problem(torch.float64 if device=="cpu" else torch.float32,device)
+    weights = weights*.001
+    prior = -shifts.square().sum(-1)
+    options = dict(particle_rings=y,shifts=shifts,ctf=ctf,weights=weights,
+                   shift_log_prior=prior,topk=15,temperature=.7,gumbel_seed=1047)
+    one = scorer.score_online_lse(None,**options)
+    chunked = scorer.score_online_lse(None,**options,shift_chunk_size=2,view_chunk_size=2)
+    torch.testing.assert_close(one.top_indices,chunked.top_indices)
+    tol = 2e-5 if device=="cuda" else 2e-12
+    for key in ("top_scores","lse","perturbed_scores","threshold","ht_weights"):
+        torch.testing.assert_close(getattr(one,key),getattr(chunked,key),rtol=tol,atol=tol)
+    repeated = scorer.score_online_lse(None,**options)
+    torch.testing.assert_close(repeated.top_indices,one.top_indices)
+    torch.testing.assert_close(repeated.ht_weights,one.ht_weights,rtol=0,atol=0)
+    other = scorer.score_online_lse(None,**(options | {"gumbel_seed":1048}))
+    assert not torch.equal(one.top_indices,other.top_indices)
+    torch.testing.assert_close(one.lse,other.lse,rtol=0,atol=0)
+    deterministic = scorer.score_online_lse(None,**(options | {"gumbel_seed":None}))
+    torch.testing.assert_close(one.lse,deterministic.lse,rtol=tol,atol=tol)
+    # The threshold supplied to HT is a normalized log-probability threshold.
+    # Mixing raw ell+G kappa with log p makes this gauge invariance fail badly.
+    shifted = scorer.score_online_lse(None,**(options | {"shift_log_prior":prior+100.}))
+    torch.testing.assert_close(shifted.top_indices,one.top_indices)
+    gauge_tol = 3e-4 if device=="cuda" else 2e-12
+    torch.testing.assert_close(shifted.lse,one.lse+100.,rtol=gauge_tol,atol=gauge_tol)
+    torch.testing.assert_close(shifted.ht_weights,one.ht_weights,rtol=gauge_tol,atol=gauge_tol)
+    torch.testing.assert_close(shifted.threshold,one.threshold,rtol=gauge_tol,atol=gauge_tol)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(),reason="GPU unavailable")
+def test_gumbel_fused_path_avoids_portable_score_fft_cdf_and_dense_pose_scores(monkeypatch):
+    scorer,y,shifts,ctf,weights = problem(torch.float32,"cuda")
+    scorer.matrix_dtype = torch.float16
+    scorer._prepare_harmonic_caches()
+    prepared = scorer.prepare_observations(None,particle_rings=y,shifts=shifts,
+        ctf=ctf,weights=weights*.001,shift_chunk_size=3)
+    def forbidden(*args,**kwargs):
+        pytest.fail("fused Gumbel sampling called portable FFT/CDF or dense scoring")
+    original_irfft = torch.fft.irfft
+    def energy_only_irfft(coeff,*args,**kwargs):
+        # The shift-invariant [N,V,A/2] energy transform is shared by all
+        # shifts. A [N,Q,V,A] likelihood transform would be the old sampler.
+        assert coeff.ndim == 3 and kwargs.get("n") == scorer.grid.n_phi//2
+        return original_irfft(coeff,*args,**kwargs)
+    monkeypatch.setattr(torch.fft,"irfft",energy_only_irfft)
+    monkeypatch.setattr(torch,"cumsum",forbidden)
+    monkeypatch.setattr(torch.Tensor,"cumsum",forbidden)
+    monkeypatch.setattr(scorer,"score",forbidden)
+    monkeypatch.setattr(PoseShardSummary,"from_scores",forbidden)
+    sample,info = scorer.score_online_lse(None,prepared_observations=prepared,
+        shift_log_prior=-shifts.square().sum(-1),gumbel_seed=298,topk=15,
+        profile_stages=True,return_diagnostics=True)
+    assert info["fused_dft_online"] and info["peak_score_elements"] == 0
+    assert not info["full_pose_scores_materialized"]
+    assert info["full_grid_synthesis_passes"] == 1 and info["posterior_cdf_passes"] == 0
+    assert sample.top_indices.shape == (3,15)
+    # Record actual component timings without a hardware-dependent speed gate.
+    assert all(math.isfinite(x) and x>=0 for x in info["stage_timings_ms"].values())
+
+
+@pytest.mark.parametrize("device",["cpu",pytest.param("cuda",marks=pytest.mark.skipif(
+    not torch.cuda.is_available(),reason="GPU unavailable"))])
+@pytest.mark.parametrize("snr",[.02,1.])
+def test_gumbel_ht_expectation_matches_bruteforce_flat_and_peaked(device,snr):
+    # Independent particle-row counters provide 4096 replicates of the same
+    # finite-grid posterior. Calibrate likelihood contrast to two information
+    # regimes, then compare against its exact discrete expectation, including
+    # angular, view, shift, and constant observables.
+    dtype = torch.float64 if device=="cpu" else torch.float32
+    scorer,y,shifts,ctf,weights = problem(dtype,device)
+    if device=="cuda":
+        scorer.matrix_dtype = torch.float16
+        scorer._prepare_harmonic_caches()
+    y,shifts,ctf,weights = y[:1],shifts[0,:3],ctf[:1],weights[:1]
+    unscaled = scorer.score(None,particle_rings=y,shifts=shifts,ctf=ctf,weights=weights)
+    weights = weights*(10.*snr/unscaled.double().std())
+    prior = shifts.new_tensor([0.,-.15,-.35])*snr
+    raw = scorer.score(None,particle_rings=y,shifts=shifts,ctf=ctf,weights=weights).double()
+    raw = (raw+prior[None,:,None,None]).flatten()
+    probability = raw.softmax(0)
+    trials = 4096
+    result = scorer.score_online_lse(None,
+        particle_rings=y.expand(trials,-1,-1),shifts=shifts,
+        ctf=ctf.expand(trials,-1,-1),weights=weights.expand(trials,-1,-1),
+        shift_log_prior=prior,gumbel_seed=9211,topk=15)
+    ids = torch.arange(len(raw),device=device)
+    observables = torch.stack((torch.ones_like(raw),ids.double()/(len(raw)-1),
+        (ids%16*2*math.pi/16).cos().double(),(ids//80==1).double(),
+        ((ids//16)%5==2).double()),dim=1)
+    exact = probability@observables
+    estimates = (result.ht_weights[:,:,None]*observables[result.top_indices]).sum(1)
+    standard_error = estimates.std(0,unbiased=True)/math.sqrt(trials)
+    # Fixed seed and a six-standard-error bound avoid flaky claims from a few
+    # draws; a small FP16 synthesis allowance is separate from MC uncertainty.
+    tolerance = 6*standard_error+(2e-3 if device=="cuda" else 1e-10)
+    assert bool(((estimates.mean(0)-exact).abs() <= tolerance).all()), (
+        estimates.mean(0),exact,standard_error)
+    assert bool(torch.isfinite(result.ht_weights).all())
+    assert bool((result.top_indices.sort(1).values.diff(dim=1)>0).all())
+    torch.testing.assert_close(result.normalized_weights.sum(1),torch.ones_like(result.lse))
+    if snr == .02:
+        assert float(result.captured_mass.mean()) < .15
+        # HT estimates are unbiased, not individually normalized to one.
+        assert float(result.ht_weights.sum(1).std()) > .05
+    else:
+        assert float(result.captured_mass.mean()) > .65
+
+
+def test_gumbel_exhaustive_domain_has_exact_posterior_weights():
+    scorer,y,shifts,ctf,weights = problem()
+    options = dict(particle_rings=y[:1],shifts=shifts[:1,:1],ctf=ctf[:1],weights=weights[:1]*.001)
+    raw = scorer.score(None,**options).flatten(1)
+    result = scorer.score_online_lse(None,**options,topk=raw.shape[1]+10,gumbel_seed=3)
+    assert result.top_indices.shape == raw.shape
+    assert bool(torch.isneginf(result.threshold).all())
+    expected = raw.softmax(1).gather(1,result.top_indices)
+    torch.testing.assert_close(result.ht_weights,expected,rtol=1e-12,atol=1e-12)
+    torch.testing.assert_close(result.normalized_weights,expected,rtol=1e-12,atol=1e-12)
+
+
+def test_philox_counter_uses_high_bits_and_open_uniform_tail():
+    offsets = torch.arange(2048,dtype=torch.int64)
+    first = polar._philox_gumbel(389,offsets)
+    high = polar._philox_gumbel(389,offsets+2**32)
+    assert bool(torch.isfinite(first).all()) and bool(torch.isfinite(high).all())
+    assert not torch.equal(first,high)
+    torch.testing.assert_close(first,polar._philox_gumbel(389,offsets),rtol=0,atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(),reason="GPU unavailable")
+def test_gpu_philox_replay_preserves_64bit_particle_row_counters():
+    total,seed = 2**31-1,2**40+389
+    indices = torch.arange(32,device="cuda",dtype=torch.int64).reshape(8,4)
+    output = torch.empty_like(indices,dtype=torch.float32)
+    polar._polar_gumbel_replay_kernel[(1,)](indices,output,seed,total,4,32,256)
+    counters = torch.arange(8,dtype=torch.int64)[:,None]*total+indices.cpu()
+    expected = polar._philox_gumbel(seed,counters)
+    torch.testing.assert_close(output.cpu(),expected,rtol=2e-6,atol=2e-6)

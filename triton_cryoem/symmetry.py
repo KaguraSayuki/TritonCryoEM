@@ -268,7 +268,9 @@ def symmetrize_halfspace_cubic_exact(
         sign = torch.tensor(s[perm, np.arange(3)], device=num64.device)
         actions.append((perm.tolist(), sign))
 
-    N, W = torch.empty_like(num64), torch.empty_like(den64)
+    # rfftn can return a strided spectrum. Chunk indices use contiguous z,y,x.
+    N = torch.empty_like(num64, memory_format=torch.contiguous_format)
+    W = torch.empty_like(den64, memory_format=torch.contiguous_format)
     for start, q in _grid_chunks(D, num64.device, chunk):
         n = torch.zeros(len(q), device=q.device, dtype=num64.dtype)
         w = torch.zeros(len(q), device=q.device, dtype=den64.dtype)
@@ -302,7 +304,7 @@ def symmetrize_volume_fourier(
         raise ValueError("Require 0 <= r_cut <= D/2 - 2")
     dt = torch.float64 if V_half.dtype in (torch.float64, torch.complex128) else torch.float32
     group = G.to(device=V_half.device, dtype=dt)
-    out = torch.zeros_like(V_half)
+    out = torch.zeros_like(V_half, memory_format=torch.contiguous_format)
     for start, q in _grid_chunks(D, V_half.device, chunk):
         q = q.to(dt)
         keep = q.square().sum(-1) <= r * r
@@ -437,10 +439,31 @@ def _random_frames(rng: np.random.Generator, n: int) -> list[np.ndarray]:
     return frames
 
 
+def _fit_symmetry_center(cross, delta, bound):
+    """Maximize Re sum(cross exp(-i delta.t)) within a pixel radius.
+
+    The absolute cross-power bounds the phase Hessian. Its pseudoinverse
+    leaves unidentifiable components (e.g. along a cyclic axis) at zero.
+    """
+    weights = cross.reshape(-1)
+    k = delta.reshape(-1, 3)
+    h = k.T @ (weights.abs()[:, None] * k)
+    step = torch.linalg.pinv(h, hermitian=True, rtol=1e-8)
+    t = k.new_zeros(3)
+    for _ in range(20):
+        phase = weights * torch.exp(-1j * (k @ t))
+        trial = t + step @ (k.T @ phase.imag)
+        trial = trial * (bound / trial.norm().clamp_min(bound))
+        if (trial - t).norm() < 1e-5:
+            break
+        t = trial
+    return t
+
+
 @torch.no_grad()
 def detect_point_group_cross_half(
     V_halfA: torch.Tensor,
-    V_halfB: torch.Tensor,
+    V_halfB: torch.Tensor | None,
     candidate_groups: tuple[str, ...] = ("C2", "C3", "C4", "D2", "D3", "D4", "D7", "T", "O", "I1"),
     *,
     n_frames: int = 64,
@@ -451,9 +474,30 @@ def detect_point_group_cross_half(
     max_relative_loss: float = 0.15,
     seed: int = 0,
     verified_phase_null: bool = False,
+    manual_symmetry: str | None = None,
+    max_center_px: float = 4.0,
+    seed_radius: float | None = None,
 ) -> dict:
-    """Cross-half unbiased generator correlation & conditional phase-randomization test."""
+    """Fit axes and center on low frequencies, score on held-out frequencies.
+
+    manual_symmetry adds a hypothesis, never bypassing the validation.
+    For a single seed pass V_halfB=None and its strict Fourier seed_radius.
+    This only screens self-consistency and provides no half-map p-value.
+    """
     D = _box(V_halfA)
+    single = V_halfB is None
+    if single:
+        if seed_radius is None or not 6 < seed_radius <= D / 2 - 2:
+            raise ValueError("A single seed needs a finite Fourier seed_radius in (6,D/2-2]")
+        V_halfB = V_halfA
+    elif seed_radius is not None:
+        raise ValueError("seed_radius applies only to a single seed")
+    if not math.isfinite(max_center_px) or max_center_px < 0:
+        raise ValueError("max_center_px must be finite and nonnegative")
+    if manual_symmetry is not None:
+        manual_symmetry = manual_symmetry.strip().upper()
+        point_group64(manual_symmetry)
+        candidate_groups = (*candidate_groups, manual_symmetry)
     if V_halfB.shape != V_halfA.shape or V_halfB.device != V_halfA.device:
         raise ValueError("Half maps must share shape and device")
     if not V_halfA.is_complex() or not V_halfB.is_complex():
@@ -474,8 +518,10 @@ def detect_point_group_cross_half(
     )
     q = np.stack((x.ravel(), y.ravel(), z.ravel()), axis=1)
     rad = np.linalg.norm(q, axis=1)
-    train = np.flatnonzero((rad >= 2) & (rad <= D / 6))
-    valid = np.flatnonzero((rad >= D / 6 + 2) & (rad <= min(D / 3, D / 2 - 2)))
+    train_max = math.floor(seed_radius * 0.65) if single else D / 6
+    valid_max = math.floor(seed_radius) if single else min(D / 3, D / 2 - 2)
+    train = np.flatnonzero((rad >= 2) & (rad <= train_max))
+    valid = np.flatnonzero((rad >= train_max + 2) & (rad <= valid_max))
     if min(len(train), len(valid)) < n_points:
         raise ValueError("Not enough modes; lower n_points or enlarge D")
 
@@ -485,41 +531,59 @@ def detect_point_group_cross_half(
     seeds = _random_frames(rng, n_frames)
     records, rows_all = [], []
 
-    def rows(U, G, points):
+    def samples(U, G, points):
         u = torch.tensor(U, device=dev, dtype=torch.float64)
-        return torch.stack([_sample(A, points @ (u.T @ s @ u)) for s in G])
+        rotated = points @ (u.T @ G @ u)
+        values = _sample(A, rotated.reshape(-1, 3)).reshape(len(G), -1)
+        delta = (points - rotated) * (2 * math.pi / D)
+        return values, delta
+
+    def rows(U, G, points, center):
+        values, delta = samples(U, G, points)
+        return values if center is None else values * torch.exp(-1j * (delta @ center))
 
     def cc(a, b):
         den = a.abs().square().sum(-1).sqrt() * b.abs().square().sum().sqrt()
         return (a * b.conj()).sum(-1).real / den.clamp_min(1e-300)
 
-    for name in dict.fromkeys(candidate_groups):
-        if name.upper() == "C1":
+    for name in dict.fromkeys(g.strip().upper() for g in candidate_groups):
+        if name == "C1":
             continue
         G = build_point_group(name, device=dev, dtype=torch.float64)
 
-        def score(U):
-            return cc(rows(U, G, qt), bt).min().item()
+        def score(U, center=None):
+            return cc(rows(U, G, qt, center), bt).min().item()
+
+        def fit_center(U):
+            values, delta = samples(U, G[1:], qt)
+            return _fit_symmetry_center(values * bt.conj(), delta, max_center_px)
 
         ranked = sorted(((score(u), i, u) for i, u in enumerate(seeds)), key=lambda v: -v[0])
         fitted = []
         for value, _, initial in ranked[: min(4, len(ranked))]:
             U = initial.copy()
-            for degrees in (15.0, 7.5, 3.0, 1.0, 0.3):
+            center = None
+            for degrees in (15.0, 7.5, 3.0, 1.0, 0.3, 0.1):
+                if max_center_px and degrees <= 3:
+                    center = fit_center(U)
+                    value = score(U, center)
                 for _ in range(4):
                     options = [(value, U)]
                     for axis in np.eye(3):
                         for sign in (-1.0, 1.0):
                             trial = _rotvec_np(sign * math.radians(degrees) * axis) @ U
-                            options.append((score(trial), trial))
+                            options.append((score(trial, center), trial))
                     new_value, new_U = max(options, key=lambda v: v[0])
                     if new_value <= value + 1e-12:
                         break
                     value, U = new_value, new_U
-            fitted.append((value, U))
+            if max_center_px:
+                center = fit_center(U)
+                value = score(U, center)
+            fitted.append((value, U, center))
 
-        _, U = max(fitted, key=lambda v: v[0])
-        a = rows(U, G, qv)
+        train_score, U, center = max(fitted, key=lambda v: v[0])
+        a = rows(U, G, qv, center)
         c = cc(a, bv)
         cross = (a * bv.conj()).sum(-1).real
         ratio = cross[1:].min() / cross[0].clamp_min(1e-300)
@@ -528,6 +592,8 @@ def detect_point_group_cross_half(
             dict(
                 name=name,
                 U_align=U,
+                center_xyz_px=np.zeros(3) if center is None else center.cpu().numpy(),
+                train_score=train_score,
                 order=len(G),
                 score=c.min().item(),
                 identity_fsc=c[0].item(),
@@ -535,13 +601,13 @@ def detect_point_group_cross_half(
             )
         )
 
-    if not records:
+    if not records and manual_symmetry != "C1":
         raise ValueError("Supply at least one nontrivial candidate group")
 
     bunit = bv / bv.abs().square().sum().sqrt().clamp_min(1e-300)
     exceed = np.zeros(len(records), dtype=np.int64)
     observed = np.array([r["score"] for r in records])
-    for _ in range(n_null):
+    for _ in range(0 if single or not records else n_null):
         phase = torch.tensor(rng.uniform(0.0, 2.0 * np.pi, n_points), device=dev)
         bnull = bunit * torch.polar(torch.ones_like(phase), phase)
         maximum = max((a * bnull.conj()).sum(-1).real.min().item() for a in rows_all)
@@ -549,18 +615,29 @@ def detect_point_group_cross_half(
 
     eligible = []
     for i, r in enumerate(records):
-        r["pure_noise_p_fwer"] = float((1 + exceed[i]) / (n_null + 1))
+        r["pure_noise_p_fwer"] = None if single else float((1 + exceed[i]) / (n_null + 1))
         r["effect_size_pass"] = (
             r["score"] >= min_cross and r["min_cross_ratio"] >= 1.0 - max_relative_loss
         )
-        if r["pure_noise_p_fwer"] <= alpha and r["effect_size_pass"]:
+        if (single or r["pure_noise_p_fwer"] <= alpha) and r["effect_size_pass"]:
             eligible.append(r)
     eligible.sort(key=lambda r: (-r["order"], -r["score"]))
 
+    proposed = [r["name"] for r in eligible]
+    validation = None
+    selected = proposed[0] if proposed else None
+    if manual_symmetry is not None:
+        passed = manual_symmetry == "C1" or manual_symmetry in proposed
+        validation = dict(name=manual_symmetry, passed=passed,
+                          status="unconstrained" if manual_symmetry == "C1" else
+                          ("accepted" if passed else "rejected"))
+        selected = manual_symmetry if passed else None
     return dict(
-        proposed_groups=[r["name"] for r in eligible],
+        proposed_groups=proposed, selected_group=selected, manual_validation=validation,
+        evidence="single_seed_screen" if single else "cross_half",
+        train_max_shell=train_max, validation_max_shell=valid_max,
         candidates=records,
-        phase_null_calibrated=bool(verified_phase_null),
+        phase_null_calibrated=bool(verified_phase_null) and not single,
         collapse_authorized=False,
         reason=(
             "Pure-noise rejection is not a confidence bound on symmetry defect; "
@@ -569,14 +646,15 @@ def detect_point_group_cross_half(
     )
 
 
-def detect_symmetry_from_c1(V_A: torch.Tensor, V_B: torch.Tensor, **kwargs) -> dict:
-    """Detect candidate point-group symmetry from centered real or Fourier half-maps."""
-    if V_A.is_complex() != V_B.is_complex():
+def detect_symmetry_from_c1(V_A: torch.Tensor, V_B: torch.Tensor | None = None, **kwargs) -> dict:
+    """Check centered real or Fourier halves, or screen a band-limited C1 seed."""
+    if V_B is not None and V_A.is_complex() != V_B.is_complex():
         raise ValueError("Both inputs must use the same representation")
     if not V_A.is_complex():
-        if V_A.ndim != 3 or V_A.shape != V_B.shape or len(set(V_A.shape)) != 1:
+        if V_A.ndim != 3 or (V_B is not None and V_A.shape != V_B.shape) or len(set(V_A.shape)) != 1:
             raise ValueError("Expected two equally sized cubic real maps")
         dims = (0, 1, 2)
         V_A = torch.fft.rfftn(torch.fft.ifftshift(V_A, dim=dims), dim=dims)
-        V_B = torch.fft.rfftn(torch.fft.ifftshift(V_B, dim=dims), dim=dims)
+        if V_B is not None:
+            V_B = torch.fft.rfftn(torch.fft.ifftshift(V_B, dim=dims), dim=dims)
     return detect_point_group_cross_half(V_A, V_B, **kwargs)

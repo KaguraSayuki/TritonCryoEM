@@ -34,11 +34,6 @@ ROOT_DIR = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from benchmarks.reconstruct_empiar10028_full_360 import (
-    download_one_stack,
-    relativistic_wavelength_A,
-)
-
 
 def morton2d_u16(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     x = x.astype(np.uint32) & 0xFFFF
@@ -144,6 +139,11 @@ def quantize_band_int16(c_band: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
 
 
 def main() -> None:
+    from benchmarks.cryoem.reconstruct_empiar10028_full_360 import (
+        download_one_stack,
+        relativistic_wavelength_A,
+    )
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--meta-dir", required=True)
     ap.add_argument("--out-dir", default="/root/empiar10028_compact_ext4")

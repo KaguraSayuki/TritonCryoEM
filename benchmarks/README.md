@@ -23,5 +23,5 @@
   - [`scripts/benchmark_dispatch.py`](scripts/benchmark_dispatch.py) & [`scripts/probe_gpu_telemetry.py`](scripts/probe_gpu_telemetry.py) — Per-device `V1/V2` M-step calibration and GPU clock/power snapshot utilities.
 - **`results/` — Verified Multi-GPU Benchmark JSONs & Logs**
   - Verified 5-box (`D = 64..320`) and large-box (`D = 360..1024`) logs across 8 GPU models (9 systems, 2018–2026), summarized in [`results/MULTI_GPU_MATRIX.md`](results/MULTI_GPU_MATRIX.md).
-- **`hw_telemetry/` & `audits/` — Hardware ISA & Codegen Telemetry**
-  - `.amdgcn` register/spill dumps, live GPU clock/power traces, and offline CUDA compilation audits.
+- **`hw_telemetry/` — Hardware telemetry**
+  - ISA register and spill counts, GPU clock and power traces, and the RX 9070 XT Roofline baseline.

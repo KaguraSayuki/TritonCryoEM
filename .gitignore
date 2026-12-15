@@ -7,6 +7,16 @@ build/
 dist/
 .eggs/
 .pytest_cache/
+.ruff_cache/
+.venv*/
+.env
+.env.*
+!.env.example
+*.log
+*.pt
+*.pth
+*.npy
+*.npz
 
 # Isolated friend benchmark virtual environments & temporary outputs
 .bench_venv/
@@ -37,6 +47,28 @@ paper/*
 !paper/TritonCryoEM_bioRxiv_Preprint.pdf
 reports/
 benchmarks/friend_returns/
-benchmarks/results/empiar10028_v012/full94k_coot_3j79/_*
-benchmarks/results/empiar10028_v012/full94k_coot_3j79/aromatic_helix_coot_w*.pdb
+benchmarks/results/empiar10028_v012/full94k_coot_3j79/
+benchmarks/results/benchmark_log_*.txt
+benchmarks/results/multi_gpu_matrix_summary.json
+benchmarks/hw_telemetry/nvidia_smi_q_*.txt
+benchmarks/audits/
+/hardware_probe*.json
+/HARDWARE_FACTS*.md
+/benchmark_results_*.json
+/operator_benchmark.json
 
+# Local experiment artifacts & license notices (never commit into Git)
+artifacts/
+.licenses/
+.uv-cache/
+AGENTS.md
+.codex/
+.claude/
+.v*-handoff/
+
+# Local review notes and intermediate reports
+docs/*VERIFICATION_NOTES*.md
+docs/TENSOR_*_ZH.md
+docs/CNN_TRAINING_ZH.md
+docs/JITTER4_*_ZH.md
+docs/JITTER4_*.json

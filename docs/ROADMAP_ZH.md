@@ -9,7 +9,8 @@
 | `v0.1.0 – v0.1.2` | 跨显卡阵营 Triton 三维傅里叶核心算子、零四维切片显存、无锁 CSR 三维反投影 | 已完成 |
 | `v0.2.0` | 多尺度闭环 `Refine3D`、贝叶斯姿态加权、单颗粒欠焦精修、膜蛋白胶束抑制、`RELION 4/5` 集成 | 已完成 |
 | `v0.2.1` | 零先验 `Ab-Initio`、$SO(3)/SO(2)$ 极坐标 FFT（`26.3×`）与对偶 Brick-CSR 模板构建、二维多卡、Zenodo/wwPDB 归档 | 已完成 |
-| `v0.2.x` | Rangan `radial-SVD` / `degree-SVD`、三维球谐 Wigner `d` 旋转、大 `V` 片上分块复用与 N 卡分发校准 | 计划中 |
+| `v0.2.3` | Stage 0–Phase 3 规范化活跃算子体系、单卡 `47分53秒` 零先验 `3.12 Å` 80S、`4 px` 扰动 `10335` `< 2.7 Å` 与 PDB 核验 | 已完成 |
+| `v0.2.x` | 小蛋白 `2D Class` 质量攻关（`10335`）、降低 80S Stage 0 耗时、Rangan `radial-SVD` / 球谐 Wigner `d` 与 N 卡分发校准 | 计划中 |
 | `v0.3.0` | 原始电影帧漂移对齐、`Class2D`/`Class3D`、异构实验室 GPU 池动态租约调度、`AFIS` 光学组束倾校正 | 计划中 |
 
 ---
@@ -45,7 +46,7 @@
 
 ---
 
-## `v0.2.1`（当前版本）—— 零先验 `Ab-Initio` 从头建模、原生二维多卡并行与 wwPDB 密度图归档（已完成）
+## `v0.2.1` —— 零先验 `Ab-Initio` 从头建模、原生二维多卡并行与 wwPDB 密度图归档（已完成）
 
 **已解决的核心问题：**
 - **零先验三维初模从头重构（`ab_initio.py`，`triton-cryoem-relion --mode abinitio`）：** 从纯高斯白噪声出发，采用预条件频域动量 SGD、频域递进（`64³ → 128³`, `R = 5 → 40`）与 Super-Fibonacci 全局 $SO(3)$ 网格 + 局部 BCC 锥两级姿态搜索，在单张消费级 RX 9070 XT 上（峰值显存 `0.44 GiB`，总耗时 `19.26 min`）对 4,096 张真实 `EMPIAR-10028` 80S 核糖体颗粒完成球对称破缺，事后全局 $O(3)$ 对齐共识姿态中位误差达 **`3.05°`**（2,048 颗粒集为 `3.79°`），**`89.1%–92.0%` 的颗粒落入 `< 12.0°` 多尺度 `Refine3D` 收敛盆地**，并附带离散旋转库非负前缀下界校验器（`ab_initio_bounds.py`）。
@@ -55,7 +56,18 @@
 
 ---
 
-## `v0.2.x`（近期小版本计划）—— `radial-SVD` / `degree-SVD`、三维球谐 Wigner `d`、分块复用与 N 卡分发校准（计划中）
+## `v0.2.3`（当前版本）—— Stage 0–Phase 3 全链路因式化算子、单卡 `47分53秒` 零先验 `3.12 Å` 80S 与 `< 2.7 Å` `10335`（已完成）
+
+**已解决的核心问题与实测成果：**
+- **单张 RX 9070 XT 零先验端到端盲测 80S 核糖体（`EMPIAR-10028`，93,396 颗粒，`C1`）：** 从高斯白噪声与未对齐紧凑频谱起步（无姿态先验、无平移先验、无外部参考图），经 Stage 0 → Phase 1 → Phase 2 → Phase 3（`128³ → 192³ → 360³`）→ 单颗粒 1D `CtfRefine` → PostProcess，在单张 16 GB RX 9070 XT 上以 **`47 分 53 秒`**（`2,873.5 s` 端到端墙钟，峰值显存 **`4.08 GiB`**）达到 **`3.12 Å`**（`3.119 Å` Chen et al., 2013 金标准相位随机化校正 $\mathrm{FSC}_{\mathrm{true},0.143}$，无掩膜 `3.649 Å`）。其中 Stage 0（2D Class 双半集居中）占 `1,301.5 s`（`21 分 42 秒`，`45.3%`），下一步有望显著压低该段开销。
+- **含 `4 px` 随机扰动的 52 kDa 链霉亲和素小蛋白（`EMPIAR-10335`，11,402 颗粒，`D2`）：** 在 `3.5–4.5 px` 随机径向平移扰动下，经 Phase 1（`108.5 s`，Q49 条件采样 + 自动 `D2` 切换）→ Phase 2（`242.9 s`，$S^2$ 基本域）→ Phase 3（`97.2 s`，配对局部锥/欠焦 + `1.5×` 因式化 FP64 M 步），达到 **`2.7 Å` 以下**分辨率（Phase 3 原生 `128³` 128 次稳健相位随机化 $\mathrm{FSC}_{\mathrm{true},0.143} = 2.64\text{ Å}$［单掩膜 `2.59 Å`，`MC95 2.585–2.641 Å`］，`1.5×` 超采样 `192³ → 128³` 达 `2.65 Å`［`MC95 2.647–2.651 Å`］）。需要如实说明的是，在原始盲测低信噪比小蛋白（如 52 kDa `EMPIAR-10335`）上，Stage 0（2D Class）的分类与居中质量仍是下一步工作的核心重点。
+- **8 组规范化活跃算子体系（详见 [`V023_ACTIVE_OPERATORS_ZH.md`](V023_ACTIVE_OPERATORS_ZH.md)）：** 涵盖 `HalfCirclePolarNormalOp` & `PolarHarmonicStatsReuser`（半圈法算子 `1.28×–1.37×`）、`AnalyticSchurShiftProposalNet`（16 参数解析可转向频域 CNN）、`SharedFeaturePairedPoseSearch` / `FullDimWMMAIntervalPoseScreen`（粗搜索 `4.97×–6.49×`）、`QuadrantOnChipMarginalShiftSampler`（四象限片上边缘化条件抽样，视图优先 `1.91×` + 平移连续 FP32 `1.36×`）、`CompactShardedHTGradientOp`（HT 梯度较 PyTorch `66.6×`、较 `fused` `1.56×`，FP64 $e_2 \approx 2.5\times 10^{-8}$）、`QuadrantRealFFTRowTopKPolarScorer`（精确行极大 Top-16 镜像 `2.96×` 后四象限再提 `1.09×`，四峰共享 `1.11×–1.40×`）、`CrossCTFCachedPairedLocalConeScorer` / `SymmetricPairedDefocus1DRefiner`（配对局部锥 `1.27×–2.34×`、跨 CTF 复用 `1.41×`、配对欠焦 `3.62×–4.31×`）以及 `SourceWhitenedShardedFP64Backprojector`（全局 `3.55×–6.15×` / 局部 `1.73×–1.93×` + 因式化 `1.10×`，FP64 $e_2 \sim 10^{-15}$）；另在运行时层（非算子）默认启用 Windows 原生 ROCm 异步分段提交（较阻塞调试提速 `1.50×–2.22×`），并将未经跨蛋白 GPU 验证的探索试点模块隔离至 `triton_cryoem/legacy/`。
+
+---
+
+## `v0.2.x`（近期小版本计划）—— 小蛋白 `2D Class` 质量攻关、80S Stage 0 降耗、`radial-SVD` / Wigner `d` 与 N 卡分发校准（计划中）
+
+- **小蛋白（`EMPIAR-10335`）Stage 0（`2D Class`）质量攻关与 80S Stage 0 降耗：** 针对 ~50 kDa 低信噪比小蛋白在完全盲测 2D 分类中的宽偏移锁偏与类吸收问题开展重点优化，并进一步降低 9.3 万颗粒 80S 核糖体重构中 Stage 0（`21 分 42 秒`，占总耗时 `45.3%`）的时间开销。
 
 - **三维球谐 Wigner `d` 模板旋转与大 `V` 片上颗粒驻留分块调度：** 在 `v0.2.1` 已落地的对偶 Brick-CSR 三维极坐标模板构建算子（$V=16,384$ 下 `0.33–0.56 s`）基础上，引入三维球谐 $\times$ 球 Bessel 展开 + Wigner `d` 旋转批量 GEMM，并重排大 `V` 分块打分循环使颗粒特征常驻片上缓存，进一步提升 $V \ge 16,384$ 下第一步径向 WMMA 的有效算力利用率。
 - **极坐标融合核前置径向重组压缩（`radial-SVD` / `degree-SVD`，Rangan, *Inverse Problems* 2022）：** 通过奇异值分解将极坐标 $N_r$ 个径向圆环（`108`）线性重组为保留最高角度区分度的 $H_{\text{rad}}$ （$\ll N_r$）个主分量（二维圆环 `radial-SVD` 及三维球谐阶数 `degree-SVD`），直接压窄现有融合 WMMA 合成核前端批量 GEMM `[L+1, N·Q, K] @ [L+1, K, V]` 的内积维度 $K$，无需改动后端傅里叶合成核即可将径向收缩算力与常驻模板显存再压缩 `3×–6×`。

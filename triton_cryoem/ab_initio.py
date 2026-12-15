@@ -7,7 +7,7 @@ are (row,column). Spectra use unshifted FFTs; real output maps are centered.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import math
 import time
 from typing import Callable
@@ -39,7 +39,7 @@ class AbInitioConfig:
     seed: int = 0
     device: str = "auto"
     backend: str = "auto"
-    coarse_search_method: str = "exhaustive"
+    coarse_search_method: str = "auto"
     initial_radius: float = 3.0
     final_radius: float | None = None
     learning_rate: float = 0.2
@@ -65,8 +65,23 @@ class AbInitioConfig:
     temperature_start: float = 2.0
     temperature_end: float = 0.25
     devices: tuple[str, ...] | None = None
+    recenter_interval: int = 0
+    final_global_assignment: bool = True
+    support_radius: float | None = None
+    support_soft_edge: float = 6.0
+    solvent_clamp_negative: float | None = None
 
     def __post_init__(self):
+        if not math.isfinite(self.support_soft_edge) or self.support_soft_edge < 0:
+            raise ValueError("support_soft_edge must be finite and nonnegative")
+        if self.support_radius is not None and (not math.isfinite(self.support_radius) or self.support_radius <= 0 or self.support_radius+self.support_soft_edge >= self.box_size/2):
+            raise ValueError("support_radius plus soft edge must lie inside box_size/2")
+        if self.solvent_clamp_negative is not None and (not math.isfinite(self.solvent_clamp_negative) or not 0 <= self.solvent_clamp_negative <= 1):
+            raise ValueError("solvent_clamp_negative must be in [0,1]")
+        if isinstance(self.recenter_interval, bool) or not isinstance(self.recenter_interval, int) or self.recenter_interval < 0:
+            raise ValueError("recenter_interval must be a nonnegative integer")
+        if not isinstance(self.final_global_assignment, bool):
+            raise ValueError("final_global_assignment must be boolean")
         if self.devices is not None:
             if not self.devices or isinstance(self.devices, str):
                 raise ValueError("devices must be a nonempty sequence of device names")
@@ -83,8 +98,8 @@ class AbInitioConfig:
             raise ValueError("top_b must not exceed n_global_rotations")
         if self.backend not in ("auto", "torch", "triton"):
             raise ValueError("backend must be auto, torch, or triton")
-        if self.coarse_search_method not in ("exhaustive", "bounded", "fp16_gemm", "polar_fft"):
-            raise ValueError("coarse_search_method must be exhaustive, bounded, fp16_gemm, or polar_fft")
+        if self.coarse_search_method not in ("auto", "exhaustive", "bounded", "fp16_gemm", "polar_fft", "cached_v2", "wmma_v2"):
+            raise ValueError("invalid coarse_search_method")
         for name in ("learning_rate", "noise_std", "preconditioner_floor", "initial_radius"):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be finite and positive")
@@ -185,7 +200,10 @@ def _validate_coords(coords, box_size):
         raise ValueError("coords must lie inside the rFFT grid and exclude Nyquist")
     if not bool(((c[:,0] > 0) | (c[:,1] >= 0)).all()):
         raise ValueError("use independent frequencies: kx>0 or ky>=0")
-    if len(torch.unique(c, dim=0)) != len(c):
+    # (kx, ky) -> kx * D + ky is injective for |ky| < D/2.
+    unique = (torch.unique(c[:,0]*box_size+c[:,1]) if c.device.type == "cpu"
+              else torch.unique(c,dim=0))
+    if len(unique) != len(c):
         raise ValueError("coords contains duplicate frequencies")
     return c
 
@@ -251,6 +269,113 @@ def _phase(coords, shifts, d0):
     return torch.polar(torch.ones_like(phase),phase).to(torch.complex64)
 
 
+@torch.no_grad()
+def recenter_fourier_volume(volume, *, threshold=0.1, radius=None, min_resultant=0.2,
+                            support_radius=None):
+    """Translate a periodic squared-density centroid to the centered box origin.
+
+    Return (spectrum, translation_xyz). A phase ramp preserves Fourier support.
+    ``radius`` restricts centroid estimation to trained frequencies, not the
+    translated spectrum. Weak circular resultants leave the gauge unchanged.
+    Use Nyquist-free spectra for exact fractional translations of a real map.
+    The returned translation must also be applied to optimizer momentum, and
+    its detector projection subtracted from stored particle shifts.
+    """
+    d = volume.shape[0]
+    if volume.shape != (d, d, d//2+1) or not volume.is_complex():
+        raise ValueError("expected a cubic complex rFFT half-volume")
+    if not 0 <= threshold < 1:
+        raise ValueError("threshold must be in [0,1)")
+    if not 0 <= min_resultant <= 1:
+        raise ValueError("min_resultant must be in [0,1]")
+    density_spectrum = volume
+    if radius is not None:
+        if not math.isfinite(radius) or not 0 < radius < d/2:
+            raise ValueError("radius must be in (0,D/2)")
+        k = torch.fft.fftfreq(d,device=volume.device,dtype=volume.real.dtype)*d
+        z,y,x = torch.meshgrid(k,k,torch.arange(d//2+1,device=k.device,dtype=k.dtype),indexing="ij")
+        density_spectrum = volume*(x*x+y*y+z*z <= radius*radius)
+    rho = torch.fft.fftshift(torch.fft.irfftn(density_spectrum, s=(d,)*3))
+    weight = rho.square()
+    if support_radius is not None:
+        axis = torch.arange(d,device=volume.device,dtype=rho.dtype)-d//2
+        ball = axis[:,None,None].square()+axis[None,:,None].square()+axis[None,None,:].square() <= support_radius**2
+        weight = weight*ball
+    weight = (weight-threshold*weight.max()).clamp_min(0)
+    angle = torch.arange(d, device=volume.device, dtype=rho.dtype)*(2*math.pi/d)
+    axis = torch.polar(torch.ones_like(angle), angle)
+    total = weight.sum().clamp_min(torch.finfo(rho.dtype).tiny)
+    shifts,resultants = [],[]
+    for dim in range(3):
+        marginal = weight.sum(tuple(i for i in range(3) if i != dim))
+        moment = (marginal*axis).sum()/total
+        center = torch.angle(moment)*d/(2*math.pi)
+        delta = torch.remainder(d//2-center+d/2, d)-d/2
+        resultants.append(moment.abs())
+        shifts.append(delta)
+    translation = torch.stack(shifts).flip(0)
+    # A circular mean of diffuse noise or antipodal lobes is not a molecular
+    # location. Do not move the gauge until all three marginals are localized.
+    translation = torch.where(torch.stack(resultants).min() > min_resultant,translation,0.)
+    return volume*_translation_phase(volume, translation), translation
+
+
+def _translation_phase(volume, translation_xyz):
+    d = volume.shape[0]
+    k = torch.fft.fftfreq(d, device=volume.device, dtype=volume.real.dtype)
+    z,y,x = torch.meshgrid(k,k,torch.fft.rfftfreq(d,device=volume.device,dtype=k.dtype),indexing="ij")
+    phase = -2*math.pi*(x*translation_xyz[0]+y*translation_xyz[1]+z*translation_xyz[2])
+    return torch.polar(torch.ones_like(phase), phase)
+
+
+@torch.no_grad()
+def apply_spherical_support(volume, support_radius, soft_edge=6., negative_scale=None,
+                            *, frequency_radius=None, zero_dc=True):
+    """Subtract the outer-solvent median BEFORE clamping and spherical windowing.
+
+    This operation is invariant to an arbitrary DC/solvent offset. Fourier
+    truncation follows windowing; it can reintroduce real-space ringing, so
+    exact compact support and exact band limitation are not claimed together.
+    """
+    d = volume.shape[0]
+    if support_radius <= 0 or soft_edge < 0 or support_radius+soft_edge >= d/2:
+        raise ValueError("support and soft edge must lie inside D/2")
+    if negative_scale is not None and not 0 <= negative_scale <= 1:
+        raise ValueError("negative_scale must be in [0,1]")
+    axis = torch.arange(d,device=volume.device,dtype=volume.real.dtype)-d//2
+    rr = (axis[:,None,None].square()+axis[None,:,None].square()+axis[None,None,:].square()).sqrt()
+    rho = torch.fft.fftshift(torch.fft.irfftn(volume,s=(d,)*3))
+    rho = rho-rho[rr>support_radius+soft_edge].median()
+    if negative_scale is not None:
+        rho = torch.where(rho>=0,rho,negative_scale*rho)
+    window = ((.5+.5*torch.cos(math.pi*((rr-support_radius)/soft_edge).clamp(0,1)))
+              if soft_edge else (rr<=support_radius).to(rho.dtype))
+    window = torch.where(rr>=support_radius+soft_edge,0.,window)
+    result = torch.fft.rfftn(torch.fft.ifftshift(rho*window))
+    if frequency_radius is not None:
+        k = torch.fft.fftfreq(d,device=volume.device,dtype=rho.dtype)*d
+        z,y,x = torch.meshgrid(k,k,torch.arange(d//2+1,device=k.device,dtype=k.dtype),indexing="ij")
+        result = result*(x*x+y*y+z*z <= frequency_radius**2)
+    result = _hermitian(result)
+    if zero_dc:
+        result[0,0,0] = 0
+    return result
+
+
+def _radial_precision(precision, coordinates):
+    radius = coordinates.to(dtype=precision.dtype).square().sum(-1).sqrt()
+    lo = radius.floor().long().clamp_max(len(precision)-1)
+    hi = (lo+1).clamp_max(len(precision)-1)
+    return precision[lo]+(precision[hi]-precision[lo])*(radius-lo)
+
+
+def _polar_radius_bucket(radius, final_radius):
+    """Activate at most one new radial/angular geometry per eight shells."""
+    if radius >= final_radius:
+        return float(final_radius)
+    return min(float(final_radius), 8*math.floor((float(radius)+4)/8)) if radius >= 8 else min(4., float(final_radius), float(radius))
+
+
 def _unit_ctf(n, device):
     p = torch.zeros((n,9),dtype=torch.float32,device=device)
     p[:,3],p[:,6],p[:,8] = 1.,1.,-math.pi/2
@@ -275,10 +400,21 @@ def _complete_disk(coords):
     return complete,radius
 
 
+def _default_bank_method(device, backend, pool, shifts):
+    # Only reuse projections when several shifts share them. The existing
+    # cached_v2 dispatcher still checks disk completeness and workspace limits.
+    if (device.type == "cuda" and torch.version.hip and backend != "torch"
+            and (pool is None or len(pool) == 1)
+            and shifts is not None and shifts.ndim >= 2 and shifts.shape[-2] > 1
+            and getattr(torch.cuda.get_device_properties(device), "gcnArchName", "").split(":")[0] == "gfx1201"):
+        return "cached_v2"
+    return "exhaustive"
+
+
 def search_pose_bank(volume, images, coords, ctf_params=None, *, rotations,
                      shifts=None, top_b=1, backend="auto", rotation_chunk_size=256,
-                     d0=None, method="exhaustive", frequency_chunk_size=32,
-                     pool: DevicePool | None = None):
+                     d0=None, method="auto", frequency_chunk_size=32,
+                     pool: DevicePool | None = None, pose_cache=None):
     """Exhaustive shared finite-bank scores; top-B rotations minimized over shifts.
 
     Shifts can be [Q,2] or [N,Q,2]. This certifies enumeration of the supplied
@@ -300,6 +436,15 @@ def search_pose_bank(volume, images, coords, ctf_params=None, *, rotations,
     Cartesian frequencies in FP32; this screening does not certify the Cartesian
     bank optimum. Incomplete Cartesian disks fall back to exhaustive scoring.
 
+    ``auto`` uses ``cached_v2`` for eligible multi-shift searches on a single
+    gfx1201 worker and ``exhaustive`` otherwise. Both score every candidate
+    with direct residuals. Floating-point summation order may differ.
+    ``cached_v2`` shares CTF, phases and V2 projections across tiles on AMD.
+    ``wmma_v2`` additionally filters candidates with scaled matrix products,
+    followed by direct FP32 residuals. An optional worker-local PoseCacheV2
+    retains projections for fixed-volume batches. Unsupported shapes and
+    devices use the exhaustive backend.
+
     A multi-device pool evaluates rotation chunks concurrently and reduces them
     in the original bank order, preserving the single-device tie convention.
     The pool remains owned by the caller. Bounded multi-device search retains
@@ -307,6 +452,8 @@ def search_pose_bank(volume, images, coords, ctf_params=None, *, rotations,
     Polar proposals currently execute on the volume's device when a pool is
     supplied, because their expanded frame/angle indices use a different bank.
     """
+    if method == "auto":
+        method = _default_bank_method(volume.device, backend, pool, shifts)
     options = dict(rotations=rotations, shifts=shifts, top_b=top_b, backend=backend,
         rotation_chunk_size=rotation_chunk_size, d0=d0, method=method,
         frequency_chunk_size=frequency_chunk_size)
@@ -315,17 +462,20 @@ def search_pose_bank(volume, images, coords, ctf_params=None, *, rotations,
     # that representation without changing its public indexing contract.
     if pool is not None and len(pool) > 1 and method != "polar_fft":
         return _search_pose_bank_parallel(volume, images, coords, ctf_params, pool=pool, **options)
-    return _search_pose_bank_single(volume, images, coords, ctf_params, **options)
+    return _search_pose_bank_single(volume, images, coords, ctf_params, pose_cache=pose_cache, **options)
 
 
 def _search_pose_bank_single(volume, images, coords, ctf_params=None, *, rotations,
                             shifts=None, top_b=1, backend="auto", rotation_chunk_size=256,
                             d0=None, method="exhaustive", frequency_chunk_size=32,
-                            threaded=False):
+                            threaded=False, pose_cache=None):
     D = int(volume.shape[0])
     d0 = D if d0 is None else int(d0)
     device = volume.device
-    c = _validate_coords(coords,d0).to(device)
+    reuse = method in ("cached_v2", "wmma_v2")
+    # For these small integer grids avoid many serialized device reductions.
+    validated = _validate_coords(torch.as_tensor(coords).cpu() if reuse else coords,d0)
+    c = validated.to(device)
     y = images.to(device=device,dtype=torch.complex64).contiguous()
     R = rotations.to(device=device,dtype=torch.float32).contiguous()
     if y.ndim != 2 or y.shape != (len(images),len(c)) or not bool(torch.isfinite(y).all()):
@@ -335,8 +485,8 @@ def _search_pose_bank_single(volume, images, coords, ctf_params=None, *, rotatio
         raise ValueError("rotations must be nonempty [M,3,3] with a valid top_b")
     if backend not in ("auto","torch","triton") or rotation_chunk_size < 1:
         raise ValueError("invalid backend or rotation_chunk_size")
-    if method not in ("exhaustive", "bounded", "fp16_gemm", "polar_fft"):
-        raise ValueError("method must be exhaustive, bounded, fp16_gemm, or polar_fft")
+    if method not in ("exhaustive", "bounded", "fp16_gemm", "polar_fft", "cached_v2", "wmma_v2"):
+        raise ValueError("invalid search method")
     if shifts is None:
         shifts = torch.zeros((1,2),device=device)
     S = shifts.to(device=device,dtype=torch.float32)
@@ -346,12 +496,38 @@ def _search_pose_bank_single(volume, images, coords, ctf_params=None, *, rotatio
     if S.ndim != 3 or S.shape[0] != len(y) or S.shape[2] != 2 or not S.shape[1] or not bool(torch.isfinite(S).all()):
         raise ValueError("shifts must be finite [Q,2] or [N,Q,2]")
     p = None if ctf_params is None else ctf_params.to(device=device,dtype=torch.float32)
+    complete,radius = _complete_disk(validated if reuse else c)
+    if radius > D//2-1:
+        raise ValueError("coordinate radius exceeds the volume interpolation support")
+    if reuse:
+        kp = ((len(c)+127)//128)*128
+        nq = len(y)*S.size(1)
+        width = min(len(R), rotation_chunk_size)
+        use_cache = (not threaded and backend != "torch" and complete and radius >= 1
+                     and device.type == "cuda" and torch.version.hip and nq > 0
+                     and nq*kp <= 16*1024**2 and nq*width <= 8*1024**2
+                     and width*kp <= 32*1024**2
+                     and getattr(torch.cuda.get_device_properties(device),"gcnArchName","").split(":")[0] == "gfx1201")
+        if use_cache:
+            from ._pose_wmma import search_bank
+            cp = None if p is None else p.contiguous()
+            if cp is not None:
+                if cp.shape != (len(y),9):
+                    raise ValueError("one CTF parameter row is required per image")
+                if d0 != D:
+                    cp = cp.clone()
+                    cp[:,6] *= d0/D
+            with torch.cuda.device(device):
+                return search_bank(volume.contiguous(),_dense(y,c,D),cp,R,S,d0,radius,
+                                   rotation_chunk_size,top_b,method,pose_cache)
+        result = _search_pose_bank_single(volume,y,c,p,rotations=R,shifts=S,top_b=top_b,
+            backend=backend,rotation_chunk_size=rotation_chunk_size,d0=d0,threaded=threaded)
+        result["diagnostics"].update(requested_method=method,method="exhaustive",
+            fallback_reason="requires a single gfx1201 worker, complete disk and bounded workspace")
+        return result
     C = torch.ones_like(y.real) if p is None else evaluate_ctf(p,c,d0)
     if C.shape != y.shape:
         raise ValueError("one CTF parameter row is required per image")
-    complete,radius = _complete_disk(c)
-    if radius > D//2-1:
-        raise ValueError("coordinate radius exceeds the volume interpolation support")
     if method == "polar_fft":
         if not complete:
             result = _search_pose_bank_single(volume,y,c,p,rotations=R,shifts=S,
@@ -507,32 +683,62 @@ def _search_pose_bank_fp16(volume, images, coords, ctf, rotations, shifts, top_b
 
 
 def _search_pose_bank_polar(volume, images, coords, ctf_params, rotations, shifts,
-                           top_b, d0, radius):
+                           top_b, d0, radius, radial_precision=None):
     """Polar proposal followed by Cartesian FP32 scoring of an expanded bank."""
     from .polar_ring_fft import PolarRingGrid, PolarRingScorer
 
     device, D, n = volume.device, volume.shape[0], len(images)
-    grid = PolarRingGrid(d0,radius=radius,device=device,dtype=torch.float32)
-    scorer = PolarRingScorer(volume,rotations,grid,oversample=2)
+    gpu = volume.is_cuda and top_b <= 16
+    grid = PolarRingGrid(d0,radius=radius,device=device,dtype=torch.float32,
+        **(dict(bandlimit=min(63,math.ceil(math.pi*radius)),n_rings=math.ceil(radius)) if gpu else {}))
+    scorer = PolarRingScorer(volume,rotations,grid,oversample=2,
+        matrix_dtype=torch.float16 if gpu else torch.float32)
     dense = _dense(images,coords,D)
     # Compact independent spectra omit negative ky on the kx=0 boundary.
     # Complete that line before inverse FFT / real-space padding.
     boundary = (coords[:,0] == 0) & (coords[:,1] != 0)
     dense[:,(-coords[boundary,1])%D,0] = images[:,boundary].conj()
-    polar,info = scorer.score(dense,ctf_params=ctf_params,shifts=shifts,
-        return_diagnostics=True)
-    bank = scorer.rotations.reshape(-1,3,3)
-    if top_b > len(bank):
+    rotation_count = len(rotations)*grid.n_phi
+    def decode(indices):
+        frames = rotations[indices//grid.n_phi]
+        angle = grid.angles[indices%grid.n_phi]
+        co,si = angle.cos()[...,None],angle.sin()[...,None]
+        return torch.stack((frames[...,0]*co+frames[...,1]*si,
+                            -frames[...,0]*si+frames[...,1]*co,frames[...,2]),-1)
+    if top_b > rotation_count:
         raise ValueError("top_b exceeds the expanded polar rotation bank")
     # Keep several polar candidates for each final Cartesian incumbent. This
     # is a proposal policy, not an interpolation or quadrature error bound.
-    candidate_count = min(len(bank),max(top_b,4*top_b))
-    proposal = polar.flatten(2).max(dim=1).values
-    selected = proposal.argsort(dim=1,descending=True,stable=True)[:,:candidate_count]
-    selected_rotations = bank[selected]
+    candidate_count = min(rotation_count,max(top_b,4*top_b),16) if gpu else min(rotation_count,max(top_b,4*top_b))
+    if gpu:
+        summary = scorer.score_online_lse(dense,ctf_params=ctf_params,shifts=shifts,
+            topk=candidate_count,shift_chunk_size=min(9,shifts.shape[1]),view_chunk_size=256,
+            weights=None if radial_precision is None else _radial_precision(radial_precision,grid.coords))
+        selected = summary.top_indices.remainder(rotation_count)
+        # Joint pose/shift Top-K may contain too few distinct rotations. A
+        # deterministic small reserve preserves top-B cardinality without ever
+        # allocating the full N x Q x V x angle score tensor.
+        reserve = torch.arange(candidate_count,device=device).expand(n,-1)
+        expanded = torch.cat((selected,reserve),1)
+        earlier = torch.tril(torch.ones((2*candidate_count,2*candidate_count),
+                                       device=device,dtype=torch.bool),diagonal=-1)
+        duplicate = ((expanded[:,:,None] == expanded[:,None,:]) & earlier).any(-1)
+        order = duplicate.to(torch.int32).argsort(dim=1,stable=True)[:,:candidate_count]
+        selected = expanded.gather(1,order)
+        info = dict(template_truncation_norm=scorer.template_truncation_norm,
+                    fused_template_builder=scorer.use_fused_builder,
+                    scoring="online_lse_fp16",retained_polar_mass_median=float(summary.captured_mass.median()))
+    else:
+        polar,info = scorer.score(dense,ctf_params=ctf_params,shifts=shifts,return_diagnostics=True,
+            weights=None if radial_precision is None else _radial_precision(radial_precision,grid.coords))
+        proposal = polar.flatten(2).max(dim=1).values
+        selected = proposal.argsort(dim=1,descending=True,stable=True)[:,:candidate_count]
+    selected_rotations = decode(selected)
     slices = project_fourier(volume,selected_rotations.reshape(-1,3,3),coords)
     slices = slices.reshape(n,candidate_count,-1)
     beta = _beta(coords)
+    if radial_precision is not None:
+        beta = beta*_radial_precision(radial_precision,coords)
     ctf = (torch.ones_like(images.real) if ctf_params is None
            else evaluate_ctf(ctf_params,coords,d0))
     phase = _phase(coords,shifts.reshape(-1,2),d0).reshape(n,shifts.shape[1],-1)
@@ -553,13 +759,13 @@ def _search_pose_bank_polar(volume, images, coords, ctf_params, rotations, shift
     diagnostics.update(method="polar_fft",backend="polar_fft",
         max_template_truncation_norm=float(info["template_truncation_norm"].max()),
         finite_bank_exhaustive=False,finite_bank_top_b_certified=False,
-        continuous_optimum_certified=False,rotation_count=len(bank),
+        continuous_optimum_certified=False,rotation_count=rotation_count,
         viewing_frame_count=len(rotations),shift_count=shifts.shape[1],
         cartesian_rescored_rotations_per_particle=candidate_count,
         score_convention="weighted_squared_residual",
         proposal_objective="polar_quadrature",final_objective="Cartesian_FP32",
         polar_cartesian_screening_certified=False)
-    return {"scores":minima.gather(1,chosen),"rotations":bank[indices],
+    return {"scores":minima.gather(1,chosen),"rotations":selected_rotations[rows,chosen],
         "shifts":shifts[rows,chosen_shifts],"indices":indices,"diagnostics":diagnostics}
 
 
@@ -708,10 +914,14 @@ def _backproject_torch(residual, C, rotations, coords, D):
     return _hermitian(num.reshape(D,D,H)),den.reshape(D,D,H)
 
 
-def _gradient(volume, y, c, C, cp, R, S, d0, use_triton, particle_weights=None):
+def _gradient(volume, y, c, C, cp, R, S, d0, use_triton, particle_weights=None,
+              frequency_weights=None):
     pred = project_fourier(volume,R,c)
     residual = C*pred-y*_phase(c,S,d0)
     residual[:,c.square().sum(-1) == 0] = 0
+    fw = torch.ones(len(c),device=y.device,dtype=y.real.dtype) if frequency_weights is None else frequency_weights
+    if fw.shape != (len(c),) or not bool(torch.isfinite(fw).all()) or bool((fw < 0).any()):
+        raise ValueError("frequency_weights must be finite nonnegative [K]")
     if use_triton:
         from .refinement_v2 import _backproject_source_whitened_v2
         D = volume.shape[0]
@@ -720,19 +930,20 @@ def _gradient(volume, y, c, C, cp, R, S, d0, use_triton, particle_weights=None):
         flat = ((c[:,1]%D)*(D//2+1)+c[:,0]).int().contiguous()
         keep = c.square().sum(-1) != 0
         source_weights = torch.zeros(D*(D//2+1),device=volume.device)
-        source_weights[flat[keep].long()] = 1.0
+        source_weights[flat[keep].long()] = fw[keep]
         weights = torch.ones(len(y),device=volume.device) if particle_weights is None else particle_weights
         radius = math.ceil(float(c.float().square().sum(-1).sqrt().max()))
         grad,diag = _backproject_source_whitened_v2(_dense(residual,c,D),source_weights,
             R.contiguous(),params,weights.contiguous(),r_cut=radius)
     else:
         if particle_weights is None:
-            grad,diag = _backproject_torch(residual,C,R,c,volume.shape[0])
+            root = fw.sqrt()[None]
+            grad,diag = _backproject_torch(residual*root,C*root,R,c,volume.shape[0])
         else:
             # Weight both adjoint and normal while keeping the same residual.
-            root = particle_weights[:,None].sqrt()
+            root = (particle_weights[:,None]*fw[None]).sqrt()
             grad,diag = _backproject_torch(residual*root,C*root,R,c,volume.shape[0])
-    per_particle = (residual.abs().square()*_beta(c)).sum(-1)
+    per_particle = (residual.abs().square()*_beta(c)*fw).sum(-1)
     objective = (per_particle if particle_weights is None else per_particle*particle_weights).sum()/len(y)
     return grad/len(y),diag/len(y),objective
 
@@ -806,11 +1017,13 @@ def _symmetry_aware_update(volume, gradient, metric, velocity, group, radius, *,
 
 
 def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
-                  posterior_keep=1, temperature=1.0, return_posterior=False):
+                  posterior_keep=1, temperature=1.0, return_posterior=False, frequency_weights=None,
+                  paired_shifts=False):
     from .refinement_v2 import triton_estep_local_cone
     n,beam = base_R.shape[:2]
     use_triton = volume.device.type == "cuda" and backend != "torch"
     C = torch.ones_like(y.real) if cp is None else evaluate_ctf(cp,c,d0)
+    beta = _beta(c) if frequency_weights is None else _beta(c)*frequency_weights
     best_score = torch.full((n,),torch.inf,device=volume.device)
     best_R,best_S = base_R[:,0].clone(),base_S[:,0].clone()
     batch = torch.arange(n,device=volume.device)
@@ -821,7 +1034,8 @@ def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
         if use_triton:
             p = _unit_ctf(n,volume.device) if cp is None else cp
             scores = triton_estep_local_cone(volume,y,base_R[:,b].contiguous(),base_S[:,b].contiguous(),p,
-                cone,offsets,c[:,0].int().contiguous(),c[:,1].int().contiguous(),_beta(c),d0=d0)
+                cone,offsets,c[:,0].int().contiguous(),c[:,1].int().contiguous(),beta.contiguous(),d0=d0,
+                paired_shifts=paired_shifts)
         else:
             scores = torch.empty((n,len(cone),len(offsets)),device=volume.device)
             for j in range(len(cone)):
@@ -829,7 +1043,7 @@ def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
                 sl = project_fourier(volume,r,c)
                 for si in range(len(offsets)):
                     err = C*sl-y*_phase(c,base_S[:,b]+offsets[si],d0)
-                    scores[:,j,si] = (err.abs().square()*_beta(c)).sum(-1)
+                    scores[:,j,si] = (err.abs().square()*beta).sum(-1)
         index = scores.flatten(1).argmin(1)
         j,si = index//len(offsets),index%len(offsets)
         score = scores[batch,j,si]
@@ -848,6 +1062,8 @@ def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
         retained_S = retained_S.gather(1,top[...,None].expand(-1,-1,2))
     non_dc = c.square().sum(-1)>0
     variance = y[:,non_dc].abs().square().mean(-1).clamp_min(1e-20)
+    if frequency_weights is not None:
+        variance = (y[:,non_dc].abs().square()*frequency_weights[non_dc]).mean(-1).clamp_min(1e-20)
     logits = -(retained_score-retained_score[:,0:1])/(2*temperature*variance[:,None])
     weights = torch.softmax(logits,dim=1)
     posterior = {"rotations":retained_R,"shifts":retained_S,"weights":weights,
@@ -860,14 +1076,17 @@ def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
 def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *,
                                  particle_loader: Callable | None=None,
                                  n_particles: int | None=None, callback: Callable | None=None,
-                                 pool: DevicePool | None=None):
+                                 pool: DevicePool | None=None, base_shifts=None,
+                                 alignment_precision=None, resume_state=None,
+                                 state_callback: Callable | None=None):
     """Reconstruct from spectra only, with Gaussian initialization and no pose input.
 
     For streaming pass images=None, n_particles, and
     particle_loader(indices_cpu_long, coords_cpu_long) -> complex [B,K]. The
     loader receives only active coordinates and may return CPU or GPU tensors.
     CTF metadata is [N,9] at config.box_size sampling. callback receives each
-    JSON-serializable update record. Final poses use a final frozen-map search.
+    JSON-serializable update record. Final poses use a frozen-map search unless
+    final_global_assignment=False, which returns the available online assignments.
     Soft updates marginalize only retained local hypotheses, with observation
     energy scaling for temperature; no calibrated noise estimate is claimed.
     config.devices selects the coarse-search workers and its first device owns
@@ -880,7 +1099,9 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
     if pool is None and cfg.devices is not None and len(cfg.devices) > 1:
         with DevicePool(cfg.devices) as owned_pool:
             return run_ab_initio_reconstruction(images,coords,ctf_params,config,
-                particle_loader=particle_loader,n_particles=n_particles,callback=callback,pool=owned_pool)
+                particle_loader=particle_loader,n_particles=n_particles,callback=callback,pool=owned_pool,
+                base_shifts=base_shifts,alignment_precision=alignment_precision,
+                resume_state=resume_state,state_callback=state_callback)
     requested_device = cfg.devices[0] if cfg.devices is not None else cfg.device
     device = pool.leader if pool is not None else torch.device(
         ("cuda" if torch.cuda.is_available() else "cpu") if requested_device == "auto" else requested_device)
@@ -901,6 +1122,17 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         if particle_loader is None or not isinstance(n_particles,int) or n_particles < 1:
             raise ValueError("streaming requires particle_loader and positive n_particles")
         N,load = n_particles,particle_loader
+    if alignment_precision is not None:
+        alignment_precision = torch.as_tensor(alignment_precision,device=device,dtype=torch.float32)
+        if (cfg.coarse_search_method != "polar_fft" or alignment_precision.ndim != 1
+                or len(alignment_precision) < cfg.box_size//2+1
+                or not bool(torch.isfinite(alignment_precision).all())
+                or bool((alignment_precision < 0).any()) or not bool((alignment_precision > 0).any())):
+            raise ValueError("alignment_precision requires polar_fft and finite nonnegative radial weights through Nyquist")
+    has_base_shifts = base_shifts is not None
+    base_shifts = torch.zeros((N,2),device=device) if base_shifts is None else torch.as_tensor(base_shifts,device=device,dtype=torch.float32)
+    if base_shifts.shape != (N,2) or not bool(torch.isfinite(base_shifts).all()):
+        raise ValueError("base_shifts must be finite [N,2] detector shifts")
     params = None if ctf_params is None else torch.as_tensor(ctf_params).detach().cpu().float()
     if params is not None:
         if params.shape != (N,9):
@@ -922,6 +1154,10 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
     initial_real = torch.randn((D,D,D),generator=gen,dtype=torch.float32)*(cfg.noise_std/math.sqrt(D**3))
     volume = torch.fft.rfftn(initial_real.to(device)).to(torch.complex64)
     volume[0,0,0] = 0
+    if cfg.recenter_interval:
+        # Fractional phase ramps are ambiguous on the real FFT Nyquist planes.
+        # These frequencies are outside every allowed data cutoff anyway.
+        volume[D//2,:,:],volume[:,D//2,:],volume[:,:,-1] = 0,0,0
     group = build_point_group(cfg.symmetry,device=device)
     volume = _symmetrize(volume,group,min(final_radius,D//2-2))
     velocity,diagonal = torch.zeros_like(volume),torch.zeros_like(volume.real)
@@ -931,12 +1167,38 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
     cone,_ = build_bcc_so3_cone_grid(cfg.local_step_deg,cfg.local_cone_radius_deg,device=device)
     offsets = build_shift_stencil(cfg.shift_half_width,cfg.shift_step_px,device=device)
     global_offsets = build_shift_stencil(cfg.global_shift_half_width,cfg.global_shift_step_px,device=device)
+    if cfg.coarse_search_method == "auto":
+        method = _default_bank_method(device, cfg.backend, pool, global_offsets)
+        # Preserve the original scoring order when resuming old default runs.
+        if resume_state is not None and resume_state.get("config") == dict(asdict(cfg), coarse_search_method="exhaustive"):
+            method = "exhaustive"
+        cfg = replace(cfg, coarse_search_method=method)
     assigned_R = torch.eye(3,device=device).expand(N,3,3).clone()
-    assigned_S = torch.zeros((N,2),device=device)
+    assigned_S = base_shifts.clone()
     assigned = torch.zeros(N,dtype=torch.bool,device=device)
     trajectory,bank_backends,bank_certificates = [],set(),[]
     searched_bank_counts, searched_frame_counts = [],[]
     order,cursor,start_time = torch.randperm(N,generator=gen),0,time.perf_counter()
+    first_iteration = 0
+    if resume_state is not None:
+        if resume_state.get("config") != asdict(cfg) or resume_state.get("n_particles") != N:
+            raise ValueError("resume_state configuration and particle count must match")
+        if resume_state.get("data_scale") != data_scale:
+            raise ValueError("resume_state data calibration must match")
+        first_iteration = int(resume_state["next_iteration"])
+        if not 0 <= first_iteration <= cfg.iterations:
+            raise ValueError("invalid resume iteration")
+        D = int(resume_state["box_size"])
+        volume,velocity,diagonal = (resume_state[k].to(device).clone() for k in ("volume","velocity","diagonal"))
+        assigned_R,assigned_S,assigned = (resume_state[k].to(device).clone() for k in ("assigned_R","assigned_S","assigned"))
+        order,cursor = resume_state["order"].cpu().clone(),int(resume_state["cursor"])
+        gen.set_state(resume_state["rng_state"].cpu())
+        trajectory = list(resume_state["trajectory"])
+        bank_backends = set(resume_state["bank_backends"])
+        bank_certificates = list(resume_state["bank_certificates"])
+        searched_bank_counts = list(resume_state["searched_bank_counts"])
+        searched_frame_counts = list(resume_state["searched_frame_counts"])
+        start_time -= float(resume_state["elapsed_seconds"])
 
     def read_batch(indices,active):
         y = load(indices.cpu(),active.cpu())
@@ -944,6 +1206,9 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
             raise ValueError("particle_loader must return finite complex [B,K] spectra")
         p = None if params is None else params[indices.cpu()].to(device).contiguous()
         return (y.to(device=device,dtype=torch.complex64)/data_scale).contiguous(),p
+
+    reuse_v2 = cfg.coarse_search_method in ("cached_v2", "wmma_v2")
+    final_cache = None
 
     def assign(y,c,p,indices,global_pass,temperature=1.0):
         ids = indices.to(device)
@@ -955,14 +1220,27 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
                 if complete:
                     # n_global_rotations remains an approximate total pose
                     # budget rather than becoming a viewing-frame multiplier.
-                    grid = PolarRingGrid(cfg.box_size,radius=current_radius,device=device)
-                    count = max(1,math.ceil(len(bank)/grid.n_phi))
+                    grid = PolarRingGrid(cfg.box_size,radius=current_radius,device=device,
+                        **(dict(bandlimit=min(63,math.ceil(math.pi*current_radius))) if device.type == "cuda" else {}))
+                    final_limit = min(63,math.ceil(math.pi*final_radius)) if device.type == "cuda" else math.ceil(math.pi*final_radius)
+                    final_nphi = 1 << (max(2,4*final_limit+2)-1).bit_length()
+                    cap = max(1,len(bank)//final_nphi)
+                    count = max(1,min(cap,math.ceil(cap*(current_radius/final_radius)**2)))
                     frame_ids = torch.div(torch.arange(count,device=bank.device)*len(bank),
                                           count,rounding_mode="floor")
                     search_bank = bank[frame_ids]
-            candidates = search_pose_bank(volume,y,c,p,rotations=search_bank,shifts=global_offsets,
-                top_b=min(cfg.top_b,len(bank)),backend=cfg.backend,rotation_chunk_size=cfg.rotation_chunk_size,
-                d0=cfg.box_size,method=cfg.coarse_search_method,pool=pool)
+            shifts = base_shifts[ids,None]+global_offsets[None] if has_base_shifts else global_offsets
+            if alignment_precision is not None:
+                if shifts.ndim == 2:
+                    shifts = shifts[None].expand(len(y),-1,-1)
+                if not complete:
+                    raise ValueError("radially weighted polar alignment requires a complete Cartesian disk")
+                candidates = _search_pose_bank_polar(volume,y,c,p,search_bank,shifts,
+                    min(cfg.top_b,len(bank)),cfg.box_size,current_radius,alignment_precision)
+            else:
+                candidates = search_pose_bank(volume,y,c,p,rotations=search_bank,shifts=shifts,
+                    top_b=min(cfg.top_b,len(bank)),backend=cfg.backend,rotation_chunk_size=cfg.rotation_chunk_size,
+                    d0=cfg.box_size,method=cfg.coarse_search_method,pool=pool,pose_cache=final_cache)
             bank_backends.add(candidates["diagnostics"]["backend"])
             searched_bank_counts.append(candidates["diagnostics"]["rotation_count"])
             searched_frame_counts.append(candidates["diagnostics"].get("viewing_frame_count"))
@@ -975,9 +1253,11 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         else:
             br,bs = assigned_R[ids,None],assigned_S[ids,None]
         return _local_search(volume,y,c,p,br,bs,cone,offsets,cfg.box_size,cfg.backend,
-                             posterior_keep=cfg.posterior_top_k,temperature=temperature,return_posterior=True)
+                             posterior_keep=cfg.posterior_top_k,temperature=temperature,return_posterior=True,
+                             paired_shifts=reuse_v2,
+                             frequency_weights=None if alignment_precision is None else _radial_precision(alignment_precision,c))
 
-    for iteration in range(cfg.iterations):
+    for iteration in range(first_iteration,cfg.iterations):
         next_D = stages[min(len(stages)-1,iteration*len(stages)//cfg.iterations)]
         if next_D != D:
             volume = _resize_fourier(volume,next_D)
@@ -987,6 +1267,8 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         progress = iteration/max(1,cfg.iterations-1)
         initial_radius = min(cfg.initial_radius,final_radius)
         radius = min(D//2-2,math.floor(initial_radius+(final_radius-initial_radius)*progress))
+        if cfg.coarse_search_method == "polar_fft":
+            radius = _polar_radius_bucket(radius,min(final_radius,D//2-2))
         temperature = cfg.temperature_start*(cfg.temperature_end/cfg.temperature_start)**progress
         learning_rate = cfg.learning_rate*(1+iteration/cfg.lr_decay_steps)**(-cfg.lr_decay_power)
         active = coords_cpu[coords_cpu.square().sum(-1) <= radius*radius]
@@ -1006,7 +1288,8 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         for j in range(post["weights"].shape[1]):
             gj,dj,oj = _gradient(volume,y,c,C,p,post["rotations"][:,j].contiguous(),
                 post["shifts"][:,j].contiguous(),cfg.box_size,device.type == "cuda" and cfg.backend != "torch",
-                particle_weights=post["weights"][:,j].contiguous())
+                particle_weights=post["weights"][:,j].contiguous(),
+                frequency_weights=None if alignment_precision is None else _radial_precision(alignment_precision,c))
             grad.add_(gj)
             normal.add_(dj)
             objective = objective+oj
@@ -1018,40 +1301,70 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         volume,velocity = _symmetry_aware_update(volume,grad,metric,velocity,group,radius,
             learning_rate=learning_rate,momentum=cfg.momentum,floor=cfg.preconditioner_floor)
         volume[0,0,0],velocity[0,0,0] = 0,0
+        translation = torch.zeros(3,device=device)
+        if cfg.recenter_interval and (iteration+1)%cfg.recenter_interval == 0:
+            volume,translation = recenter_fourier_volume(volume,radius=radius,
+                support_radius=None if cfg.support_radius is None else cfg.support_radius*D/cfg.box_size)
+            velocity = velocity*_translation_phase(velocity,translation)
+            detector_translation = torch.einsum("nji,j->ni",assigned_R,translation)
+            assigned_S[assigned] -= detector_translation[assigned][:,[1,0]]*(cfg.box_size/D)
+        if cfg.support_radius is not None:
+            support = cfg.support_radius*D/cfg.box_size
+            edge = cfg.support_soft_edge*D/cfg.box_size
+            volume = apply_spherical_support(volume,support,edge,cfg.solvent_clamp_negative,frequency_radius=radius)
+            velocity = apply_spherical_support(velocity,support,edge,frequency_radius=radius)
         if not bool(torch.isfinite(volume).all()):
             raise FloatingPointError("nonfinite stochastic map update; reduce learning_rate")
         record = {"iteration":iteration+1,"box_size":D,"radius":radius,"batch_size":len(indices),
             "objective_before_update":float(objective),"mean_assignment_score":float(scores.mean()),
             "relative_update_norm":float((volume-old).norm()/old.norm().clamp_min(1e-12)),
             "gradient_norm":float(grad.norm()),"global_search":global_pass,
+            "global_viewing_frames":(searched_frame_counts[-1] or 0) if global_pass else 0,
+            "global_pose_count":searched_bank_counts[-1] if global_pass else 0,
             "temperature":temperature,"learning_rate":learning_rate,"posterior_entropy":float(post["entropy"].mean()),
+            "recenter_translation_xyz":translation.tolist(),
             "elapsed_seconds":time.perf_counter()-start_time}
         trajectory.append(record)
         if callback is not None:
             callback(dict(record))
+        if state_callback is not None:
+            # Tensor values are live optimizer state: callers retaining this
+            # snapshot must clone/copy them before returning from the callback.
+            state_callback(dict(config=asdict(cfg),n_particles=N,data_scale=data_scale,
+                next_iteration=iteration+1,box_size=D,volume=volume,velocity=velocity,
+                diagonal=diagonal,assigned_R=assigned_R,assigned_S=assigned_S,assigned=assigned,
+                order=order,cursor=cursor,rng_state=gen.get_state(),trajectory=trajectory,
+                bank_backends=sorted(bank_backends),bank_certificates=bank_certificates,
+                searched_bank_counts=searched_bank_counts,searched_frame_counts=searched_frame_counts,
+                elapsed_seconds=record["elapsed_seconds"]))
     # Cutoff is applied BEFORE assignment so poses correspond to the returned map.
     k = torch.fft.fftfreq(D,device=device)*D
     z,y_grid,x = torch.meshgrid(k,k,torch.arange(D//2+1,device=device,dtype=k.dtype),indexing="ij")
     volume = _hermitian(volume*(x*x+y_grid*y_grid+z*z <= final_radius**2))
-    if cfg.final_n_global_rotations is not None:
+    if cfg.final_global_assignment and cfg.final_n_global_rotations is not None:
         bank = build_uniform_so3_grid(cfg.final_n_global_rotations,device=bank_device,symmetry=cfg.symmetry)
     active = coords_cpu[coords_cpu.square().sum(-1) <= math.floor(final_radius)**2]
     total_score = 0.0
-    for start in range(0,N,cfg.batch_size):
+    if reuse_v2 and cfg.final_global_assignment:
+        from ._pose_cache import PoseCacheV2
+        final_cache = PoseCacheV2()
+    for start in (range(0,N,cfg.batch_size) if cfg.final_global_assignment else ()):
         indices = torch.arange(start,min(N,start+cfg.batch_size))
         y,p = read_batch(indices,active)
         R,S,scores,_ = assign(y,active.to(device),p,indices,True,cfg.temperature_end)
         if cfg.final_local_step_deg is not None:
             fine,_ = build_bcc_so3_cone_grid(cfg.final_local_step_deg,cfg.final_local_radius_deg,device=device)
             R,S,scores = _local_search(volume,y,active.to(device),p,R[:,None],S[:,None],
-                fine,offsets,cfg.box_size,cfg.backend)
+                fine,offsets,cfg.box_size,cfg.backend,paired_shifts=reuse_v2,
+                frequency_weights=None if alignment_precision is None else _radial_precision(alignment_precision,active.to(device)))
         ids = indices.to(device)
-        assigned_R[ids],assigned_S[ids] = R,S
+        assigned_R[ids],assigned_S[ids],assigned[ids] = R,S,True
         total_score += float(scores.sum())
     volume = volume*data_scale
     real = torch.fft.fftshift(torch.fft.irfftn(volume,s=(D,D,D)))
     diagnostics = {"initialization":"iid_real_gaussian_noise","initial_seed":cfg.seed,
         "reference_used":False,"input_poses_used":False,
+        "alignment_radial_whitening":alignment_precision is not None,"mstep_spectra":"raw_unmodified",
         "search":cfg.coarse_search_method+"_discrete_bank_then_top_b_local_beam",
         "continuous_optimum_certified":False,"convergence_guaranteed":False,
         "symmetry":cfg.symmetry,"bank_nodes":searched_bank_counts[-1],
@@ -1068,7 +1381,9 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         "learning_rate_schedule":"eta0*(1+t/decay_steps)^(-power), 0.5<power<=1; no convergence guarantee",
         "posterior":"truncated_local_hypotheses; observation_energy_scaled_temperature",
         "data_rms_scale":data_scale,"trajectory_objective_units":"normalized_by_data_rms_squared",
-        "final_global_assignment":True,"final_mean_assignment_score":total_score/N*data_scale**2,
+        "final_global_assignment":cfg.final_global_assignment,
+        "assigned_particle_count":int(assigned.sum()),
+        "final_mean_assignment_score":total_score/N*data_scale**2 if cfg.final_global_assignment else None,
         "elapsed_seconds":time.perf_counter()-start_time,"config":asdict(cfg)}
     return AbInitioResult(volume.contiguous(),real.contiguous(),assigned_R,assigned_S,trajectory,diagnostics)
 
@@ -1140,7 +1455,7 @@ def refit_ab_initio_volume(volume_fourier, images, coords, rotations, shifts,
     if R.shape != (N,3,3) or S.shape != (N,2) or not bool(torch.isfinite(R).all()) or not bool(torch.isfinite(S).all()):
         raise ValueError("learned rotations [N,3,3] and shifts [N,2] must be finite")
     identity = torch.eye(3,device=device).expand(N,3,3)
-    if not torch.allclose(R.transpose(-1,-2)@R,identity,atol=1e-4,rtol=0) or bool((torch.linalg.det(R)<0).any()):
+    if not torch.allclose(R.transpose(-1,-2)@R,identity,atol=1e-4,rtol=0) or bool((torch.linalg.det(R.detach().cpu())<0).any()):
         raise ValueError("learned rotations must be proper orthogonal matrices")
     params = None if ctf_params is None else torch.as_tensor(ctf_params).detach().cpu().float()
     if params is not None:
@@ -1235,7 +1550,7 @@ def align_rotations_o3(estimated, reference, *, symmetry="C1", max_iterations=30
     dtype = e.dtype
     e,r = e.double(),r.double()
     I = torch.eye(3,device=e.device,dtype=torch.float64)
-    if not torch.allclose(e.transpose(-1,-2)@e,I.expand_as(e),atol=1e-5,rtol=0) or not torch.allclose(r.transpose(-1,-2)@r,I.expand_as(r),atol=1e-5,rtol=0) or bool((torch.linalg.det(e)<0).any()) or bool((torch.linalg.det(r)<0).any()):
+    if not torch.allclose(e.transpose(-1,-2)@e,I.expand_as(e),atol=1e-5,rtol=0) or not torch.allclose(r.transpose(-1,-2)@r,I.expand_as(r),atol=1e-5,rtol=0) or bool((torch.linalg.det(e.detach().cpu())<0).any()) or bool((torch.linalg.det(r.detach().cpu())<0).any()):
         raise ValueError("inputs must be proper rotation matrices")
     group = build_point_group(symmetry,device=e.device,dtype=torch.float64)
     best = None
@@ -1256,10 +1571,10 @@ def align_rotations_o3(estimated, reference, *, symmetry="C1", max_iterations=30
                 index = (candidate[:,None]-targets).square().sum((-1,-2)).argmin(1)
                 target = targets[torch.arange(len(e),device=e.device),index]
                 covariance = (target@a.transpose(-1,-2)).sum(0)
-                U,_,Vh = torch.linalg.svd(covariance)
-                correction = I.clone()
+                U,_,Vh = torch.linalg.svd(covariance.detach().cpu())
+                correction = torch.eye(3,dtype=torch.float64)
                 correction[2,2] = parity*torch.linalg.det(U@Vh)
-                Q = U@correction@Vh
+                Q = (U@correction@Vh).to(e.device)
                 if previous is not None and torch.equal(index,previous):
                     break
                 previous = index

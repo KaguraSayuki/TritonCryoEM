@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "triton-cryoem"
-version = "0.2.1"
+version = "0.2.3"
 description = "Zero-C++-build cross-platform OpenAI Triton operators for Cryo-EM 3D Fourier E-M refinement across AMD ROCm and NVIDIA CUDA"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -43,7 +43,7 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["triton_cryoem"]
+packages = ["triton_cryoem", "triton_cryoem.legacy"]
 py-modules = ["triton_cryoem_kernels"]
 
 [tool.pytest.ini_options]

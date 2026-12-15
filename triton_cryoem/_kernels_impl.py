@@ -690,7 +690,7 @@ def _coords_v2(device, D, r, brick=0):
     key = (device.type, device.index, D, r, brick)
     coords = _frequency_cache_v2.get(key)
     if coords is None:
-        if torch.cuda.is_current_stream_capturing():
+        if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
             raise ValueError("Warm up each (device,D,radius) before graph capture")
         H = D // 2 + 1
         bits = max(1, (2 * r + 1).bit_length())
@@ -1243,8 +1243,18 @@ def _plane_bricks_v2(R, Counts, Ends, List, D: tl.constexpr,
 
 
 @triton.jit
+def _local_tent_v2(a, b, x0, y0, u, dx, dy):
+    # Subtract the voxel once per lane in FP64. The 16 offsets are small
+    # and shared across lanes, even for voxels far from the volume origin.
+    origin = (a*x0.to(tl.float64) + b*y0.to(tl.float64) - u).to(tl.float32)
+    delta = a*dx + b*dy
+    return tl.maximum(1.0 - tl.abs(origin[None, :] + delta[:, None]), 0.0)
+
+
+@triton.jit
 def _brick_gather_v2(X, R, Ends, List, G_num, G_den,
-                     D: tl.constexpr, RADIUS: tl.constexpr, BRICK: tl.constexpr):
+                     D: tl.constexpr, RADIUS: tl.constexpr, BRICK: tl.constexpr,
+                     WIDE_ACC: tl.constexpr = False, LOCAL_TENT: tl.constexpr = False):
     BX: tl.constexpr = triton.cdiv(D // 2, BRICK)
     BY: tl.constexpr = triton.cdiv(D, BRICK)
     H: tl.constexpr = D // 2 + 1
@@ -1259,9 +1269,10 @@ def _brick_gather_v2(X, R, Ends, List, G_num, G_den,
     active &= ux * ux + uy * uy + uz * uz <= (RADIUS * (1.0 + 2e-5) + 2.0) ** 2
     start = tl.load(Ends + brick - 1, brick > 0, 0)
     end = tl.load(Ends + brick)
-    out_r = tl.full((BRICK * BRICK * BRICK,), 0.0, tl.float32)
-    out_i = tl.full((BRICK * BRICK * BRICK,), 0.0, tl.float32)
-    out_d = tl.full((BRICK * BRICK * BRICK,), 0.0, tl.float32)
+    acc_type: tl.constexpr = tl.float64 if WIDE_ACC else tl.float32
+    out_r = tl.full((BRICK * BRICK * BRICK,), 0.0, acc_type)
+    out_i = tl.full((BRICK * BRICK * BRICK,), 0.0, acc_type)
+    out_d = tl.full((BRICK * BRICK * BRICK,), 0.0, acc_type)
     candidates = tl.arange(0, 16)
     for offset in range(start, end):
         n = tl.load(List + offset)
@@ -1277,15 +1288,22 @@ def _brick_gather_v2(X, R, Ends, List, G_num, G_den,
         iy = ba * ux + bb * uy + bc * uz
         distance = tl.abs(ca * ux + cb * uy + cc * uz)
         hit = active & (distance < tl.abs(ca) + tl.abs(cb) + tl.abs(cc) + (2e-6 * D + 1e-5))
-        kx = tl.floor(ix).to(tl.int32)[None, :] + (candidates % 4 - 1)[:, None]
-        ky = tl.floor(iy).to(tl.int32)[None, :] + (candidates // 4 - 1)[:, None]
+        x0, y0 = tl.floor(ix).to(tl.int32), tl.floor(iy).to(tl.int32)
+        dx, dy = candidates % 4 - 1, candidates // 4 - 1
+        kx = x0[None, :] + dx[:, None]
+        ky = y0[None, :] + dy[:, None]
         valid = hit[None, :] & (kx * kx + ky * ky <= RADIUS * RADIUS)
-        qx = a * kx + b * ky
-        qy = d * kx + e * ky
-        qz = g * kx + h * ky
-        weight = tl.maximum(1.0 - tl.abs(qx - ux[None, :]), 0.0)
-        weight *= tl.maximum(1.0 - tl.abs(qy - uy[None, :]), 0.0)
-        weight *= tl.maximum(1.0 - tl.abs(qz - uz[None, :]), 0.0)
+        if LOCAL_TENT:
+            weight = _local_tent_v2(a, b, x0, y0, ux, dx, dy)
+            weight *= _local_tent_v2(d, e, x0, y0, uy, dx, dy)
+            weight *= _local_tent_v2(g, h, x0, y0, uz, dx, dy)
+        else:
+            qx = a * kx + b * ky
+            qy = d * kx + e * ky
+            qz = g * kx + h * ky
+            weight = tl.maximum(1.0 - tl.abs(qx - ux[None, :]), 0.0)
+            weight *= tl.maximum(1.0 - tl.abs(qy - uy[None, :]), 0.0)
+            weight *= tl.maximum(1.0 - tl.abs(qz - uz[None, :]), 0.0)
         valid &= weight > 0.0
         negative = (kx < 0) | ((kx == 0) & (ky < 0))
         sx, sy = tl.where(negative, -kx, kx), tl.where(negative, -ky, ky)

@@ -19,7 +19,7 @@ from ._kernels_impl import (
     triton_project_v2,
 )
 
-__version__ = "0.2.1"
+__version__ = "0.2.3"
 
 
 def wiener_reconstruct_3d(

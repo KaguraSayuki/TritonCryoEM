@@ -2,9 +2,9 @@ cff-version: 1.2.0
 title: "TritonCryoEM: Cross-Platform Pure-Python Triton GPU Operators for Cryo-EM Ab-Initio Reconstruction, Refine3D, CtfRefine, and Multi-GPU Sharding across AMD ROCm and NVIDIA CUDA"
 message: "If you use TritonCryoEM in your research or software, please cite it using the metadata below."
 type: software
-version: 0.2.1
+version: 0.2.3
 doi: "10.5281/zenodo.25093950"
-date-released: "2026-12-13"
+date-released: "2026-12-15"
 license: MIT
 repository-code: "https://github.com/M1yahanya-Yu/TritonCryoEM"
 authors:

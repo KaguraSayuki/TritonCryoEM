@@ -4,11 +4,17 @@
 
 ## Directory Contents
 
+- **Hands-on example · 上手教程**
+  - [Reconstruct the 80S ribosome from EMPIAR-10028](EMPIAR_10028.md) · [用 EMPIAR-10028 从头重构 80S 核糖体](EMPIAR_10028_ZH.md)
+- **`v0.2.3` Active Operators & Experimental Ledger**
+  - [Mathematical Implementation of the Active Operators](V023_ACTIVE_OPERATORS.md) — Equations, implementation details and benchmarks for eight processing steps.
+  - [当前活跃算子数学实现](V023_ACTIVE_OPERATORS_ZH.md) — 八组算子的公式、实现细节与实验结果。
+  - [数学符号对照表 / Mathematical notation](V023_OPERATOR_NOTATION.md)
 - **Workflow & Operator Selection Guides**
   - [`OPERATOR_SELECTION_GUIDE.md`](OPERATOR_SELECTION_GUIDE.md) — Practical step-by-step workflow and operator recipes for large/symmetric complexes (`> 250 kDa`), small `C1` proteins (`< 100 kDa`), detergent-micelle membrane proteins, `512³–1024³` wide boxes, and multi-GPU sharding (English).
   - [`OPERATOR_SELECTION_GUIDE_ZH.md`](OPERATOR_SELECTION_GUIDE_ZH.md) — 冷冻电镜实验流程与算子选型指南（按大蛋白、小蛋白、膜蛋白、超大提取框与多卡切分轴分步推荐）。
 - **Version Roadmaps**
-  - [`ROADMAP.md`](ROADMAP.md) — Release-by-release history (`v0.1.x` $\to$ `v0.2.1`) and planned `v0.2.x` / `v0.3.0` milestones (English).
+  - [`ROADMAP.md`](ROADMAP.md) — Release-by-release history (`v0.1.x` $\to$ `v0.2.3`) and planned `v0.2.x` / `v0.3.0` milestones (English).
   - [`ROADMAP_ZH.md`](ROADMAP_ZH.md) — 中文版本演进路线图与 `v0.2.x` / `v0.3.0` 开发计划。
 - **Distributed & Heterogeneous Systems Architecture**
   - [`ASYNC_HETEROGENEOUS_ARCHITECTURE.md`](ASYNC_HETEROGENEOUS_ARCHITECTURE.md) — Decoupled two-axis systems blueprint for mixed-vendor campus/lab GPU pools: centralized `Ab-Initio` M-step with local SSD particle pre-staging vs. active-sphere `FP32` error-feedback periodic-`k` `Refine3D` reduction (English).
@@ -16,4 +22,3 @@
 - **Hardware Roofline & Kernel Architecture Reports**
   - [`BENCHMARK_REPORT.md`](BENCHMARK_REPORT.md) — Cross-vendor Roofline measurements, `.amdgcn` ISA register/spill telemetry, and `v0.1.2` operator analysis (English).
   - [`BENCHMARK_REPORT_ZH.md`](BENCHMARK_REPORT_ZH.md) — 跨显卡 Roofline、ISA 寄存器计数与核心算子中文详报。
-  - [`V2_REPORT.md`](V2_REPORT.md) — Lock-free plane-to-brick CSR gather (`V2`) M-step design notes.

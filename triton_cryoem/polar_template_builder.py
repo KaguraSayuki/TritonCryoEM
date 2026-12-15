@@ -235,7 +235,7 @@ def build_polar_template_bank(volume, frames, grid, *, oversample=2,
     if frames.ndim != 3 or frames.shape[1:] != (3, 3) or not len(frames) or not bool(torch.isfinite(frames).all()):
         raise ValueError("frames must be finite nonempty [V,3,3]")
     eye = torch.eye(3, device=frames.device, dtype=frames.dtype)
-    if not torch.allclose(frames@frames.transpose(-1, -2), eye.expand_as(frames), atol=2e-5, rtol=2e-5) or not bool((torch.linalg.det(frames)>0).all()):
+    if not torch.allclose(frames@frames.transpose(-1, -2), eye.expand_as(frames), atol=2e-5, rtol=2e-5) or not bool((torch.linalg.det(frames.detach().cpu())>0).all()):
         raise ValueError("frames must be proper orthogonal rotations")
     if oversampled_volume is None:
         fine = prepare_oversampled_volume(volume, oversample)
@@ -310,14 +310,16 @@ if triton is not None:
         x = (x | (x << 4)) & 0x030C30C3
         return (x | (x << 2)) & 0x09249249
 
-    @triton.jit
+    # Counts are runtime strides/bounds. Only power-of-two tensor tile sizes
+    # specialize: crossing 32 rings must not compile the whole CSR pipeline.
+    @triton.jit(do_not_specialize=['R'])
     def _patch_index_kernel(FR, K, COUNTS, ENDS, IDS, V: tl.constexpr,
-                            R: tl.constexpr, M: tl.constexpr, D: tl.constexpr,
+                            R, M: tl.constexpr, D: tl.constexpr,
                             OVER: tl.constexpr, BRICK: tl.constexpr,
                             RP: tl.constexpr, AP: tl.constexpr, SHARDS: tl.constexpr,
                             B: tl.constexpr, FILL: tl.constexpr):
         NA: tl.constexpr = triton.cdiv(M, AP)
-        NP: tl.constexpr = triton.cdiv(R, RP)*NA
+        NP = tl.cdiv(R, RP)*NA
         p = tl.program_id(0)*B+tl.arange(0, B)
         v = p//NP
         r = tl.minimum((p%NP//NA)*RP+RP//2, R-1)
@@ -338,13 +340,13 @@ if triton is not None:
             start = tl.load(ENDS+key-1, mask&(key>0), 0)
             tl.store(IDS+start+slot, p, mask)
 
-    @triton.jit
+    @triton.jit(do_not_specialize=['R'])
     def _interpolate_csr_kernel(F, FR, K, IDS, OUT, D: tl.constexpr,
-                                V: tl.constexpr, R: tl.constexpr, M: tl.constexpr,
+                                V: tl.constexpr, R, M: tl.constexpr,
                                 OVER: tl.constexpr, CUBIC: tl.constexpr,
                                 RP: tl.constexpr, AP: tl.constexpr, B: tl.constexpr):
         NA: tl.constexpr = triton.cdiv(M, AP)
-        NP: tl.constexpr = triton.cdiv(R, RP)*NA
+        NP = tl.cdiv(R, RP)*NA
         i = tl.program_id(0)*B+tl.arange(0, B)
         p = tl.load(IDS+i//(RP*AP), i<V*NP*RP*AP, 0)
         v = p//NP
@@ -353,9 +355,9 @@ if triton is not None:
         mask = (i<V*NP*RP*AP)&(r<R)&(a<M)
         kx = tl.load(K+2*(r*M+a), mask, 0.)
         ky = tl.load(K+2*(r*M+a)+1, mask, 0.)
-        x = (tl.load(FR+9*v)*kx+tl.load(FR+9*v+1)*ky)*OVER
-        y = (tl.load(FR+9*v+3)*kx+tl.load(FR+9*v+4)*ky)*OVER
-        z = (tl.load(FR+9*v+6)*kx+tl.load(FR+9*v+7)*ky)*OVER
+        x = (tl.load(FR+9*v, mask, 0.)*kx+tl.load(FR+9*v+1, mask, 0.)*ky)*OVER
+        y = (tl.load(FR+9*v+3, mask, 0.)*kx+tl.load(FR+9*v+4, mask, 0.)*ky)*OVER
+        z = (tl.load(FR+9*v+6, mask, 0.)*kx+tl.load(FR+9*v+7, mask, 0.)*ky)*OVER
         ix, iy, iz = tl.floor(x).to(tl.int32), tl.floor(y).to(tl.int32), tl.floor(z).to(tl.int32)
         tx, ty, tz = x-ix, y-iy, z-iz
         WIDTH: tl.constexpr = 4 if CUBIC else 2
@@ -489,7 +491,7 @@ if triton is not None:
         tl.store(E+edst+1, ei, (rr[:, None]<R)&(eh[None, :]<HE))
 
     @triton.jit
-    def _dot_full(a, BHI, BLO, ROWS: tl.constexpr, COLS: tl.constexpr,
+    def _dot_full(a, BHI, BLO, ROWS, COLS,
                   TRANSPOSE: tl.constexpr, BN: tl.constexpr):
         K: tl.constexpr = a.shape[1]
         peak = tl.max(tl.abs(a), 1)
@@ -512,10 +514,10 @@ if triton is not None:
         result = tl.dot(hi, bl, result)
         return result*scale[:, None]
 
-    @triton.jit
+    @triton.jit(do_not_specialize=['R', 'HC'])
     def _cross_synthesize_kernel(RAW, BAND, W, C, CL, S, SL, G, ERR,
-                                 V: tl.constexpr, R: tl.constexpr, M: tl.constexpr,
-                                 HC: tl.constexpr, BASE: tl.constexpr,
+                                 V: tl.constexpr, R, M: tl.constexpr,
+                                 HC, BASE: tl.constexpr,
                                  BM: tl.constexpr, AM: tl.constexpr, BP: tl.constexpr):
         local_v, parity = tl.program_id(1), tl.program_id(2)
         v = BASE+local_v
@@ -537,10 +539,10 @@ if triton is not None:
         err = tl.sum(tl.where(a[None, :]<M, (raw-band)*(raw-band), 0.), 1)
         tl.store(ERR+2*(local_v*R+rr)+parity, err, rr<R)
 
-    @triton.jit
+    @triton.jit(do_not_specialize=['R', 'HE'])
     def _energy_analyze_kernel(BAND, RESIDUAL, W, EC, ECL, ES, ESL, E, ERR,
-                               V: tl.constexpr, R: tl.constexpr, M: tl.constexpr,
-                               HE: tl.constexpr, BASE: tl.constexpr, BM: tl.constexpr,
+                               V: tl.constexpr, R, M: tl.constexpr,
+                               HE, BASE: tl.constexpr, BM: tl.constexpr,
                                AM: tl.constexpr, BE: tl.constexpr):
         local_v, component = tl.program_id(1), tl.program_id(2)
         v = BASE+local_v
@@ -563,9 +565,9 @@ if triton is not None:
             radial = tl.load(W+rr, rr<R, 0.)
             tl.store(ERR+v*R+rr, error*radial*(6.283185307179586/M), rr<R)
     
-    @triton.jit
+    @triton.jit(do_not_specialize=['R', 'H'])
     def _transpose_bank_kernel(LOCAL, OUT, COUNT: tl.constexpr, V: tl.constexpr,
-                               R: tl.constexpr, H: tl.constexpr, BASE: tl.constexpr,
+                               R, H, BASE: tl.constexpr,
                                BQ: tl.constexpr, BV: tl.constexpr,
                                VIEW_FAST: tl.constexpr = False):
         q = tl.program_id(1 if VIEW_FAST else 0)*BQ+tl.arange(0, BQ)
@@ -578,9 +580,9 @@ if triton is not None:
         tl.store(OUT+dst, re, mask)
         tl.store(OUT+dst+1, im, mask)
 
-    @triton.jit
+    @triton.jit(do_not_specialize=['R', 'HC', 'HE'])
     def _finish_kernel(G, E, ERR, GP, EP, GS, ES, NORM,
-                       V: tl.constexpr, R: tl.constexpr, HC: tl.constexpr, HE: tl.constexpr,
+                       V: tl.constexpr, R, HC, HE,
                        FP32: tl.constexpr, GAIN: tl.constexpr, TINY: tl.constexpr,
                        BR: tl.constexpr, BV: tl.constexpr,
                        VIEW_FAST: tl.constexpr = False):
@@ -596,7 +598,8 @@ if triton is not None:
         se = (pe.to(tl.int32, bitcast=True)&0x7f800000).to(tl.float32, bitcast=True)
         sg = tl.where(pg==0, 1., tl.maximum(sg/GAIN, 1.1754943508222875e-38))
         se = tl.where(pe==0, 1., tl.maximum(se/GAIN, 1.1754943508222875e-38))
-        tl.store(GS+h*V+v, sg, (h<HC)&(v<V))
+        # A zero column has no magnitude to contribute to max_h(scale).
+        tl.store(GS+h*V+v, tl.where(pg==0, 1.1754943508222875e-38, sg), (h<HC)&(v<V))
         tl.store(ES+h*V+v, se, (h<HE)&(v<V))
         if not FP32:
             gr, gi, er, ei = gr/sg[None, :], gi/sg[None, :], er/se[None, :], ei/se[None, :]

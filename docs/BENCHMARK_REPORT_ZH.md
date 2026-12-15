@@ -22,8 +22,8 @@
 | `SPEC.md` | 频域几何、CTF 二次型与厄米边界数学公式 | `5F6AE2E81EE062DF4F41460E4EBF95DD0517C899934F7938EC83C1A3A3CDBCEE` | 一致 |
 | `cryo_bench_harness.py` | 伴随内积、24 姿态手性恢复与三维 FSC 测试脚本 | `746AA49B5557EF12256AE3F6024CCF1AA3E92BF278699DA1B50929B1B5872162` | 一致 |
 | `01_probe_roofline.py` | 8 MiB 片上缓存 / 512 MiB 显存带宽与 GEMM 探针 | `A855E008844EA96BD3DC21196A32C1C058DB02540E150CB58712C096F52B0EEF` | 一致 |
-| `HARDWARE_FACTS.md` | 本机 RX 9070 XT 硬件基线记录 | `210911BF5469FF9E9887B09A143E83C25C3EAC7C77313C44D53DF46FD7CADE94` | 一致 |
-| `hardware_probe.json` | 本机 RX 9070 XT 实测 Roofline JSON | `DED5E1A39787498BA8C006D78D70E6BAB95D75C369B7D2F2BA656EFE34750DA5` | 一致 |
+| [`HARDWARE_FACTS.md`](../benchmarks/hw_telemetry/HARDWARE_FACTS_gfx1201.md) | 本机 RX 9070 XT 硬件基线记录 | `210911BF5469FF9E9887B09A143E83C25C3EAC7C77313C44D53DF46FD7CADE94` | 一致 |
+| [`hardware_probe.json`](../benchmarks/hw_telemetry/hardware_probe_gfx1201.json) | 本机 RX 9070 XT 实测 Roofline JSON | `DED5E1A39787498BA8C006D78D70E6BAB95D75C369B7D2F2BA656EFE34750DA5` | 一致 |
 
 ---
 
@@ -120,8 +120,8 @@
 | **2. 二维 Morton 曲线重排 + 姿态去重紧凑特征收缩（`V2` vs `V1`）** | E-Step | $D=128$: `2.232 -> 1.207 ms` (**1.85×**)<br>$D=192$: `5.196 -> 2.267 ms` (**2.29×**)<br>$D=320$: `15.029 -> 6.779 ms` (**2.22×**) | 按 2D Z-order Morton 曲线排布非冗余频点以聚拢三维三线性插值邻域，将三维体采样次数从 $N \times M = 65,536$ 降至 $M = 64$，再以 `[BLOCK_N, BLOCK_M]` 寄存器分块完成似然收缩。 |
 | **3. $O(N \cdot D^2)$ 平面到砖块 CSR 稀疏关联无锁 Gather（`V2` vs `V1` Scatter）** | M-Step | $D=128$: `45.03 -> 4.36 ms` (**10.33×**)<br>$D=192$: `103.31 -> 9.89 ms` (**10.45×**)<br>$D=320$: `286.11 -> 28.41 ms` (**10.07×**) | 沿切片法向的两个非主轴直接枚举相交的 $4^3$ 目标体素砖块（严格规避红线 #4 禁止的 $O(N \cdot D^3)$ 朴素 Gather），彻底清零球心 `global_atomic_add` 原子锁冲突。 |
 | **4. RDNA 4 `waves_per_eu` 占用率与寄存器压力调优（`{1, 2, 4}`）** | Autotune (`IS_HIP`) | 消除高占用率强钳位引发的 `376–780 B` Scratch 溢出 | `.amdgcn` 汇编审计（265 个缓存编译变体）证实：强制 `waves_per_eu=4` 会触发 `93–212` 个 VGPR 溢出至片外 Scratch；Autotune 胜出配置自动锁定 `waves_per_eu in {1, 2}`，达成 **`0` VGPR Spill 与 `0 B` Scratch**。 |
-| **5. `24 MiB` 缓存预算分批 Gather 显存消融（防过拟合对照）** | M-Step 显存 | 将 $D=320$ 工作显存砍低 **3.97×**（`944.9 -> 238.0 MiB`）；耗时在 $D=128$ 快 `3.4%`，在 $D=320$ 慢 `3.1%` | 在全五档尺寸上诚实评估（见 `round2_mstep_confirm.json`）：因跨全尺寸无一致性净延迟优势，遵循**严防针对特定尺寸过拟合**原则未硬编码进默认快路径，完整保留消融档案。 |
-| **6. 编译期 `tl.constexpr` 零开销钩子（`HAS_SHIFTS`, `CUBIC`）** | 全 V2 内核 | 默认关闭时 **0 额外寄存器、0 额外指令** | 静态代码生成审计（`round2_default_codegen_audit.json`）确认 `HAS_SHIFTS=False` 时完全剪枝 FP64 模相位指令；离线 172/172 个 `sm_75` CUDA 变体编译全过，最大共享内存仅 `4,096 B`（远低于 T4 `48 KiB` 上限）。 |
+| **5. `24 MiB` 缓存预算分批 Gather 显存消融（防过拟合对照）** | M-Step 显存 | 将 $D=320$ 工作显存砍低 **3.97×**（`944.9 -> 238.0 MiB`）；耗时在 $D=128$ 快 `3.4%`，在 $D=320$ 慢 `3.1%` | 在全五档尺寸上诚实评估：因跨全尺寸无一致性净延迟优势，遵循**严防针对特定尺寸过拟合**原则未硬编码进默认快路径。 |
+| **6. 编译期 `tl.constexpr` 零开销钩子（`HAS_SHIFTS`, `CUBIC`）** | 全 V2 内核 | 默认关闭时 **0 额外寄存器、0 额外指令** | 静态代码生成审计确认 `HAS_SHIFTS=False` 时完全剪枝 FP64 模相位指令；离线 172/172 个 `sm_75` CUDA 变体编译全过，最大共享内存仅 `4,096 B`（远低于 T4 `48 KiB` 上限）。 |
 | **7. CUDA / HIP Graph 多步迭代图捕获** | E+M 闭环 | T4 $D=128$: `25.15 -> 17.14 ms` (**1.47×**)<br>9070 XT $D=64$: `1.86 -> 1.34 ms` (**1.38×**) | 在小盒尺寸（$D \le 128$）有效摊薄宿主端 Python/驱动发射开销；在 GPU 计算主导的大盒尺寸（$D \ge 192$）自然收敛至 `~1.0×`。 |
 
 ### 4.2 `.amdgcn` 汇编级寄存器与 Scratch 遥测（`benchmarks/hw_telemetry/gfx1201_triton_isa_registers.csv`）
@@ -136,7 +136,7 @@
 
 ### 4.3 实内积伴随测试拦截的边界与共轭缺陷记录
 1. **上游基线库 `warpem/torch-projectors v0.13.1` 在 $c=0$ 自共轭频点的 2 倍权重缺失缺陷（`SPEC.md §10.2`）**：独立实内积伴随恒等式 $\langle \mathcal{P}V, Y \rangle = \langle V, \mathcal{P}^*Y \rangle$ 检测发现，当二维非零频点（测度权重 $\beta=2$）反投影落入三维 $k_x=0$ 平面上的四个自共轭格点 `(0,0,0), (0,D/2,0), (D/2,0,0), (D/2,D/2,0)` 时，上游 `backproject_2d_to_3d_forw` 因 `r_eff2 == r_eff && d_eff2 == d_eff` 跳过了共轭伙伴累加，仅写入 $a y$ 而非正确的 $2 a \mathrm{Re}(y)$。基准脚本给出了精确的 $O(1)$ 闭式边界补偿并在 T4 上验证补偿后伴随误差降至 `5.67e-7`。
-2. **$1\times$ Catmull-Rom 三次插值跨 $k_x=0$ 负瓣折叠与非负分母保护**：在 `interpolation="cubic"` 模式下，即使连续采样点满足 $q_x \ge 0$，$4\times 4\times 4$ 模板的 $e_x = -1$ 邻点仍可能跨入 $c_x = -1 < 0$ 半空间。通过对 64 个角点逐点独立执行 Friedel 共轭折叠，并以 $|a|$ 累加权重分母 `G_den`（防止三次插值负旁瓣导致维纳滤波分母出现负值），在全部 25 组测试矩阵上实现 $\varepsilon_{\text{pair}} = 3.52 \times 10^{-8}$ 的严格伴随精度（见 `round2_validation_audit.json`）。
+2. **$1\times$ Catmull-Rom 三次插值跨 $k_x=0$ 负瓣折叠与非负分母保护**：在 `interpolation="cubic"` 模式下，即使连续采样点满足 $q_x \ge 0$，$4\times 4\times 4$ 模板的 $e_x = -1$ 邻点仍可能跨入 $c_x = -1 < 0$ 半空间。通过对 64 个角点逐点独立执行 Friedel 共轭折叠，并以 $|a|$ 累加权重分母 `G_den`（防止三次插值负旁瓣导致维纳滤波分母出现负值），在全部 25 组测试矩阵上实现 $\varepsilon_{\text{pair}} = 3.52 \times 10^{-8}$ 的严格伴随精度。
 
 ---
 

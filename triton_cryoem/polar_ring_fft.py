@@ -27,6 +27,7 @@ except ImportError:  # CPU-only installations remain usable.
 
 
 __all__ = ["PolarRingGrid", "PolarRingScorer", "PolarTranslationFTK",
+           "GumbelPoseSummary", "gumbel_ht_weights",
            "score_so3_polar_ring_fft", "score_so3_polar_online_lse", "score_shared_rotations_fp16_gemm",
            "subspace_gaussian_prune", "anytime_confidence_sequence_prune"]
 
@@ -101,6 +102,11 @@ class PolarRingGrid:
 
 def _oversampled_half(spectrum, ndim, oversample):
     """Real-space centered zero-padding, preserving Fourier values at old nodes."""
+    _validate_half(spectrum,ndim,oversample)
+    return _pad_half(spectrum,ndim,oversample)
+
+
+def _validate_half(spectrum, ndim, oversample):
     if isinstance(oversample,bool) or int(oversample) != oversample or oversample < 1:
         raise ValueError("oversample must be a positive integer")
     d = spectrum.shape[-2]
@@ -108,6 +114,10 @@ def _oversampled_half(spectrum, ndim, oversample):
         raise ValueError("expected a square/cubic complex rFFT half-spectrum")
     if not bool(torch.isfinite(spectrum).all()):
         raise ValueError("spectra must be finite")
+
+
+def _pad_half(spectrum, ndim, oversample):
+    d = spectrum.shape[-2]
     if oversample == 1:
         return spectrum
     axes = tuple(range(-ndim,0))
@@ -174,6 +184,53 @@ def _resample_particles(spectra, grid, oversample=2, interpolation="cubic"):
     return _gather_half(fine,grid.coords*oversample,2,interpolation)
 
 
+def _shift_fft_batch(d, oversample):
+    # Bound padded workspace to at most 256 boxes of 256**2 pixels.
+    return min(256,max(1,(256*256**2)//(d*int(oversample))**2))
+
+
+def _resample_shifted_particles(spectra, shifts, grid, oversample=2, interpolation="cubic"):
+    """Sample [N,Q,Nr,A] after Cartesian correction in (row,col) detector pixels.
+
+    Pixels use grid.box_size; differing source sizes retain that normalization.
+    Signed row Nyquist and positive half-spectrum column Nyquist follow torch FFT.
+    """
+    if spectra.ndim != 3:
+        raise ValueError("particles must have shape [N,D,D//2+1]")
+    if spectra.device != grid.coords.device:
+        raise ValueError("particles must be on grid device")
+    if grid.radius >= spectra.shape[1]/2:
+        raise ValueError("ring radius must be below particle Nyquist")
+    _validate_half(spectra,2,oversample)
+    shifts = torch.as_tensor(shifts,device=spectra.device,dtype=torch.float64)
+    if (shifts.ndim not in (2,3) or shifts.shape[-1] != 2
+            or not shifts.shape[-2] or not bool(torch.isfinite(shifts).all())):
+        raise ValueError("shifts must be finite nonempty [Q,2] or [N,Q,2]")
+    n, d, _ = spectra.shape
+    if shifts.ndim == 3 and shifts.shape[0] != n:
+        raise ValueError("per-particle shifts require N rows")
+    q = shifts.shape[-2]
+    result = spectra.new_empty((n*q,grid.n_rings,grid.n_phi))
+    batch = _shift_fft_batch(d,oversample)
+    points = grid.coords*oversample
+    scale = 2*math.pi*d/grid.box_size
+    rows = torch.fft.fftfreq(d,device=spectra.device,dtype=torch.float64)*scale
+    cols = torch.fft.rfftfreq(d,device=spectra.device,dtype=torch.float64)*scale
+    for lo in range(0,n*q,batch):
+        hi = min(lo+batch,n*q)
+        indices = torch.arange(lo,hi,device=spectra.device)
+        ni, qi = indices//q, indices%q
+        s = shifts[qi] if shifts.ndim == 2 else shifts[ni,qi]
+        row_arg = s[:,0,None]*rows
+        col_arg = s[:,1,None]*cols
+        row_phase = torch.polar(torch.ones_like(row_arg),row_arg).to(spectra.dtype)
+        col_phase = torch.polar(torch.ones_like(col_arg),col_arg).to(spectra.dtype)
+        shifted = spectra[ni]*row_phase[:,:,None]*col_phase[:,None,:]
+        fine = _pad_half(shifted,2,oversample)
+        result[lo:hi] = _gather_half(fine,points,2,interpolation)
+    return result.reshape(n,q,grid.n_rings,grid.n_phi)
+
+
 def _resample_volume(volume, frames, grid, oversample=2, interpolation="cubic"):
     if volume.ndim != 3 or grid.radius >= volume.shape[0]/2:
         raise ValueError("expected cubic half-volume with ring radius below Nyquist")
@@ -225,6 +282,88 @@ class _PreparedPolarObservations:
                     for x in tensors}.values())
 
 
+def gumbel_ht_weights(log_prob, threshold):
+    """FP64 priority-sampling weights for a normalized Gumbel threshold.
+
+    ``threshold`` is the (K+1)-th largest ``log_prob + Gumbel`` value,
+    not the threshold of unnormalized log likelihoods. The small-z form
+    avoids the otherwise unavoidable 0/0 for extremely unlikely poses.
+    These weights are unbiased; their self-normalized version is not.
+    """
+    lp = torch.as_tensor(log_prob).double()
+    kappa = torch.as_tensor(threshold, device=lp.device, dtype=torch.float64)
+    if kappa.ndim == lp.ndim-1:
+        kappa = kappa.unsqueeze(-1)
+    x = lp-kappa
+    z = torch.exp(x.clamp(max=50.))
+    small = x < math.log(1e-6)
+    # Evaluate both branches safely because torch.where is not lazy.
+    ratio = -torch.expm1(-z)/z.clamp_min(torch.finfo(torch.float64).tiny)
+    log_ratio = torch.log(ratio.clamp_min(torch.finfo(torch.float64).tiny))
+    log_weight = torch.where(small, kappa+torch.log1p(.5*z+z*z/12.), lp-x-log_ratio)
+    # For z >> 1 inclusion is certain; avoid cancellation of large x.
+    log_weight = torch.where(x > 20.,lp,log_weight)
+    return torch.exp(log_weight)
+
+
+@dataclass(frozen=True)
+class GumbelPoseSummary:
+    """Without-replacement posterior sample with a deterministic partition.
+
+    Scores are unperturbed log weights. ``threshold`` is normalized by LSE;
+    ``perturbed_scores`` retains the raw likelihood scale. HT estimates are
+    unbiased under ideal continuous Gumbels, up to floating-point arithmetic
+    and the finite Philox uniform grid used by the implementation.
+    """
+    top_scores: torch.Tensor
+    top_indices: torch.Tensor
+    lse: torch.Tensor
+    perturbed_scores: torch.Tensor
+    threshold: torch.Tensor
+    ht_weights: torch.Tensor
+    normalized_weights: torch.Tensor
+
+    @property
+    def topk_weights(self):
+        return self.normalized_weights
+
+    @property
+    def global_lse(self):
+        return self.lse
+
+    @property
+    def captured_mass(self):
+        return torch.exp(self.top_scores.logsumexp(-1)-self.lse).clamp(0,1)
+
+    def to(self, device):
+        return GumbelPoseSummary(*(getattr(self,name).to(device) for name in
+            ("top_scores","top_indices","lse","perturbed_scores","threshold",
+             "ht_weights","normalized_weights")))
+
+
+def _philox_gumbel(seed, offsets):
+    """Portable replay of Triton's Philox4x32-10, keyed by 64-bit offsets."""
+    offsets = offsets.to(torch.int64)
+    mask = 0xffffffff
+    c0,c1 = offsets & mask,(offsets >> 32) & mask
+    c2,c3 = torch.zeros_like(c0),torch.zeros_like(c0)
+    k0,k1 = seed & mask,(seed >> 32) & mask
+    for _ in range(10):
+        p0,p2 = c0*0xD2511F53,c2*0xCD9E8D57
+        c0,c1,c2,c3 = (((p2 >> 32) & mask)^c1^k0,p2 & mask,
+                       ((p0 >> 32) & mask)^c3^k1,p0 & mask)
+        k0,k1 = (k0+0x9E3779B9)&mask,(k1+0xBB67AE85)&mask
+    # A 52-bit midpoint uniform is strictly inside (0,1) even in FP64.
+    # Clipping FP32 tl.rand to 1-1e-7 would create many tied maxima on
+    # large pose grids and systematically favor the smallest pose IDs.
+    bits = c0*1048576+(c1 >> 12)
+    # Work with the nearest endpoint distance. FP32 retains relative precision
+    # even at the 52-bit upper tail; forming float32 u itself would round to 1.
+    tail = (torch.minimum(bits, (2**52-1)-bits).float()+.5)*2.**-52
+    exponential = torch.where(bits < 2**51, -torch.log(tail), -torch.log1p(-tail))
+    return -torch.log(exponential)
+
+
 class PolarRingScorer:
     """Cache one S² slice bank and correlate both astigmatic likelihood terms.
 
@@ -235,11 +374,23 @@ class PolarRingScorer:
     modes. Cost is O(N Q V Nr Nphi), O(L^4) per particle/shift for V~L², Nr~L.
     """
 
+    @classmethod
+    def from_2d_templates(cls, templates_2d_rfft, *, grid=None,
+                          matrix_dtype=torch.float16, oversample=2,
+                          interpolation="cubic", active_radius=None,
+                          active_bandlimit=None):
+        """Build the same polar WMMA banks directly from 2D class averages."""
+        from .class2d import scorer_from_2d_templates
+        return scorer_from_2d_templates(templates_2d_rfft,grid=grid,
+            matrix_dtype=matrix_dtype,oversample=oversample,
+            interpolation=interpolation,active_radius=active_radius,
+            active_bandlimit=active_bandlimit,scorer_type=cls)
+
     def __init__(self, volume, base_rotations=None, grid=None, *, n_views=32,
                  oversample=2, interpolation="cubic", matrix_dtype=None,
                  active_radius: float | None = None,
                  active_bandlimit: int | None = None,
-                 use_fused_builder: bool = True, oversampled_volume=None):
+                 use_fused_builder: bool = True, oversampled_volume=None, view_group=None):
         if grid is None:
             grid = PolarRingGrid(volume.shape[0],device=volume.device,dtype=volume.real.dtype)
         if grid.coords.device != volume.device or grid.coords.dtype != volume.real.dtype:
@@ -252,11 +403,17 @@ class PolarRingScorer:
         if matrix_dtype not in (torch.float32,torch.float64,torch.float16,torch.bfloat16):
             raise ValueError("matrix_dtype must be float16, bfloat16, float32, or float64")
         self.grid,self.oversample,self.interpolation,self.matrix_dtype = grid,oversample,interpolation,matrix_dtype
+        self.view_search = None
+        if view_group is not None:
+            if base_rotations is not None or oversampled_volume is not None:
+                raise ValueError("Automatic view reduction requires the original volume and no custom frames")
+            from .polar_symmetry import polar_view_bank
+            base_rotations, self.view_search = polar_view_bank(volume, view_group, n_views)
         frames = grid.fibonacci_frames(n_views) if base_rotations is None else torch.as_tensor(base_rotations,device=volume.device,dtype=volume.real.dtype)
         if frames.ndim != 3 or frames.shape[1:] != (3,3) or not len(frames) or not bool(torch.isfinite(frames).all()):
             raise ValueError("base_rotations must be finite nonempty [V,3,3]")
         eye = torch.eye(3,device=frames.device,dtype=frames.dtype)
-        if not torch.allclose(frames@frames.transpose(-1,-2),eye.expand_as(frames),atol=2e-5,rtol=2e-5) or not bool((torch.linalg.det(frames)>0).all()):
+        if not torch.allclose(frames@frames.transpose(-1,-2),eye.expand_as(frames),atol=2e-5,rtol=2e-5) or not bool((torch.linalg.det(frames.detach().cpu())>0).all()):
             raise ValueError("base_rotations must be proper orthogonal frames")
         self.base_rotations = frames
         self.use_fused_builder = bool(use_fused_builder and volume.is_cuda
@@ -435,15 +592,18 @@ class PolarRingScorer:
         a = (a*g.radial_weights[:,None]).reshape(-1,g.n_rings,h).permute(2,0,1).conj()
         return self._energy_from_harmonics(a,vlo,vhi)
 
-    def _energy_from_harmonics(self, a, vlo=0, vhi=None):
+    def _energy_from_harmonics(self, a, vlo=0, vhi=None, *, half_only=False):
         g = self.grid
         coeff = _static_harmonic_mm(a,self._energy_bank,self.matrix_dtype,vlo,vhi).permute(1,2,0)
         half = torch.fft.irfft(coeff,n=g.n_phi//2,dim=-1)*(math.pi/g.n_phi)
-        return torch.cat((half,half),dim=-1)
+        return half.contiguous() if half_only else torch.cat((half,half),dim=-1)
 
-    def _prepare_energy_harmonics(self, rings):
+    def _prepare_energy_harmonics(self, rings, *, folded=False):
         g = self.grid
-        if (rings.is_cuda and rings.dtype == torch.float32 and triton is not None
+        # DFT_{2H}(b)[2j] = DFT_H(b[:H] + b[H:])[j], including DC.
+        step = 1 if folded else 2
+        if (rings.is_cuda and triton is not None
+                and (rings.dtype == torch.float32 or (folded and rings.dtype == torch.float64))
                 and self.matrix_dtype in (torch.float16,torch.bfloat16,torch.float32)):
             fft = torch.fft.rfft(rings,dim=-1)
             n,r,a = fft.shape
@@ -452,10 +612,10 @@ class PolarRingScorer:
             scales = torch.empty((h,n),device=rings.device,dtype=torch.float32)
             _polar_energy_pack_kernel[(h*n,)](torch.view_as_real(fft),g.radial_weights,
                 packed,scales,n,r,a,torch.finfo(self.matrix_dtype).tiny,
-                1. if self.matrix_dtype==torch.bfloat16 else 16384.,triton.next_power_of_2(r))
+                1. if self.matrix_dtype==torch.bfloat16 else 16384.,triton.next_power_of_2(r),step)
             return {"packed":packed,"scale":scales,"shape":(h,n,r)}
         h = self._energy_bank["packed"].shape[0]
-        eh = torch.fft.rfft(rings,dim=-1)[...,:2*h:2]
+        eh = torch.fft.rfft(rings,dim=-1)[...,:step*h:step]
         eh = (eh*g.radial_weights[:,None]).permute(2,0,1).conj()
         return _prepare_dynamic_harmonics(eh,self.matrix_dtype)
 
@@ -493,6 +653,8 @@ class PolarRingScorer:
         CTF parameters [N,9] use the package convention. CTF is always detector
         fixed. ``particle_rings`` permits reuse across reference updates. FTK
         must use the identical coordinates, quadrature weights and shared shifts.
+        Raw spectra with explicit shifts are corrected on the Cartesian grid
+        before resampling; supplied particle_rings and FTK use ring-space phases.
         Its reported score bound includes factor casts but excludes FFT,
         contraction/reconstruction rounding, interpolation and quadrature.
         """
@@ -513,7 +675,8 @@ class PolarRingScorer:
         c,w = torch.broadcast_to(c,y.shape),torch.broadcast_to(w,y.shape)
         if not bool(torch.isfinite(c).all()) or not bool(torch.isfinite(w).all()) or not bool((w>=0).all()):
             raise ValueError("CTF must be finite and weights finite nonnegative")
-        a = w*c.conj()*y
+        cartesian_shifts = particle_rings is None and shifts is not None and translation_ftk is None
+        a = w*c.conj() if cartesian_shifts else w*c.conj()*y
         b = w*c.abs().square()
         energy = self._energy(b)
         explicit_shifts = shifts is not None or translation_ftk is not None
@@ -528,6 +691,7 @@ class PolarRingScorer:
             return torch.fft.irfft(self._cross_coefficients(phased),n=g.n_phi,dim=-1)*(2*math.pi/g.n_phi)
         mode = "direct"
         ftk_bound = None
+        resampling_batches = int(particle_rings is None)
         if translation_ftk is not None:
             ftk = translation_ftk
             if (shifts.ndim != 2 or ftk.coords.shape != (g.n_rings*g.n_phi,2)
@@ -563,6 +727,13 @@ class PolarRingScorer:
             parts = []
             for start in range(0,shifts.shape[-2],shift_chunk_size):
                 s = shifts[...,start:start+shift_chunk_size,:]
+                if cartesian_shifts:
+                    phased = _resample_shifted_particles(
+                        particles,s,g,self.oversample,self.interpolation)
+                    parts.append(cross(a[:,None]*phased))
+                    batch = _shift_fft_batch(particles.shape[1],self.oversample)
+                    resampling_batches += (len(y)*s.shape[-2]+batch-1)//batch
+                    continue
                 if s.ndim == 2:
                     s = s[None]
                 arg = (2*math.pi/g.box_size)*(s[...,0,None,None]*g.coords[...,1]+s[...,1,None,None]*g.coords[...,0])
@@ -577,7 +748,8 @@ class PolarRingScorer:
             "cartesian_equivalent":False,"input_product_alias_certified":False,
             "oversample":self.oversample,"interpolation":self.interpolation,
             "template_truncation_norm":self.template_truncation_norm,
-            "particle_resampling_batches":int(particle_rings is None),
+            "particle_resampling_batches":resampling_batches,
+            "translation_phase_domain":"cartesian" if cartesian_shifts else "polar",
             "view_slice_banks":1,"energy_contractions":1,"translation_mode":mode,
             "translation_contractions":translation_ftk.rank if mode == "ftk" else shifts.shape[-2],
             "ftk_score_error_bound":ftk_bound,
@@ -602,7 +774,8 @@ class PolarRingScorer:
     @torch.no_grad()
     def prepare_observations(self, particles, ctf_params=None, *, shifts=None,
                              weights=None, ctf=None, particle_rings=None,
-                             shift_chunk_size=None):
+                             shift_chunk_size=None, fold_energy=False, real_fft=False,
+                             stencil_count=1):
         """Snapshot volume-independent, active particle/CTF/shift harmonics.
 
         The returned object owns packed input coefficients and scales, without
@@ -611,8 +784,23 @@ class PolarRingScorer:
         and matrix_dtype. Changing any observation or its weights/shifts/CTF
         requires an explicit new preparation; later source-tensor mutations
         do not change this snapshot. Preparation is inference-only.
+        Explicit shifts correct raw Cartesian spectra before resampling;
+        supplied particle_rings retain ring-space phase correction.
+        Eligible AMD inputs use compensated WMMA for shifted cross terms;
+        unsupported inputs fall back to the standard resampling path.
+        fold_energy pairs opposite weighted CTF powers before the angular
+        FFT. Both weights are used even when the CTF is centrosymmetric.
+        Real FP32 Cartesian CTFs on Triton use FP64 for this sum and FFT.
+        Later matrix quantization can outweigh the gain, so it is opt-in.
+        real_fft uses one real FFT for the even-real and odd-imaginary
+        angular harmonics of eligible shifted WMMA observations.
+        With stencil_count > 1, return a tuple of independent Cartesian
+        shift stencils with local shift IDs. Share validation, CTF and
+        energy harmonics within this call. Each stencil must fill one tile.
         """
         from .ab_initio import evaluate_ctf
+        if type(real_fft) is not bool:
+            raise ValueError("real_fft must be a bool")
         if shift_chunk_size is not None and (isinstance(shift_chunk_size,bool)
                 or not isinstance(shift_chunk_size,int) or shift_chunk_size<1):
             raise ValueError("shift_chunk_size must be a positive integer")
@@ -643,9 +831,19 @@ class PolarRingScorer:
         if gpu_validation and not _validate_online_gpu(y,c,w,ss):
             raise ValueError("particle_rings, CTF and shifts must be finite; weights finite nonnegative")
         n, q, nangles = len(y), ss.shape[-2], g.n_phi
+        cartesian_shifts = particle_rings is None and shifts is not None
+        if type(stencil_count) is not int or stencil_count < 1:
+            raise ValueError("stencil_count must be a positive integer")
+        if stencil_count > 1:
+            if (not cartesian_shifts or q % stencil_count or
+                    shift_chunk_size not in (None, q//stencil_count)):
+                raise ValueError("expected equal Cartesian stencils, one per shift tile")
+            shift_chunk_size = q//stencil_count
         if shift_chunk_size is None:
             shift_chunk_size = min(q,max(1,(768*1024**2)//max(1,n*g.n_rings*nangles*32)))
-        if (y.is_cuda and triton is not None and y.dtype == torch.complex64
+        if cartesian_shifts:
+            a, b = _cartesian_polar_products(c,w,fold_energy)
+        elif (y.is_cuda and triton is not None and y.dtype == torch.complex64
                 and c.dtype in (torch.float32,torch.complex64) and w.dtype==torch.float32):
             a,b = _weighted_polar_inputs_gpu(y,c,w)
         else:
@@ -655,20 +853,70 @@ class PolarRingScorer:
         dynamic_cross = []
         energy_harmonics = None
         if n:
-            energy_harmonics = self._prepare_energy_harmonics(b)
-            for qlo in range(0,q,shift_chunk_size):
+            if fold_energy and not cartesian_shifts:
+                b0,b1 = b.chunk(2,-1)
+                b = b0+b1
+            energy_harmonics = self._prepare_energy_harmonics(b,folded=fold_energy)
+            if (
+                cartesian_shifts
+                and gpu_validation
+                and torch.version.hip
+                and self.matrix_dtype == torch.float16
+                and particles.dtype == torch.complex64
+                and a.dtype == torch.float32
+                and g.coords.dtype == torch.float32
+                and g.box_size == 128
+                and particles.shape[1:] == (128,65)
+                and self.oversample == 2
+                and self.interpolation == "cubic"
+                and g.radius < 62
+                and 9 <= q <= 1089
+                and getattr(
+                    torch.cuda.get_device_properties(particles.device),
+                    "gcnArchName", ""
+                ).split(':')[0] == 'gfx1201'
+            ):
+                from ._polar_shift_wmma import prepare_shifted_cross
+                if stencil_count == 1:
+                    dynamic_cross = prepare_shifted_cross(
+                        particles,a.contiguous(),g,ss,shift_chunk_size,real_fft=real_fft
+                    )
+                else:
+                    from ._polar_shift_wmma import _stencil_products
+                    axes = _stencil_products(ss, stencil_count)
+                    for j, block in enumerate(ss.chunk(stencil_count,-2)):
+                        tiles = prepare_shifted_cross(particles,a.contiguous(),g,block.contiguous(),
+                                                      shift_chunk_size,real_fft=real_fft,_axes=axes[j])
+                        if len(tiles) != 1 or tiles[0][:2] != (0,shift_chunk_size):
+                            dynamic_cross.clear()
+                            break
+                        dynamic_cross.append((j*shift_chunk_size,(j+1)*shift_chunk_size,tiles[0][2]))
+            pending = 0 if dynamic_cross else q
+            for qlo in range(0,pending,shift_chunk_size):
                 qhi = min(qlo+shift_chunk_size,q)
                 s = ss[...,qlo:qhi,:]
-                if s.ndim == 2:
-                    s = s[None]
-                if a.is_cuda and triton is not None and a.dtype==torch.complex64:
-                    phased = _phase_polar_inputs_gpu(a,s,g)
+                if cartesian_shifts:
+                    phased = _resample_shifted_particles(
+                        particles,s,g,self.oversample,self.interpolation)
+                    phased = a[:,None]*phased
                 else:
-                    arg = (2*math.pi/g.box_size)*(s[...,0,None,None]*g.coords[...,1]
-                                                 +s[...,1,None,None]*g.coords[...,0])
-                    phased = a[:,None]*torch.polar(torch.ones_like(arg),arg)
+                    if s.ndim == 2:
+                        s = s[None]
+                    if a.is_cuda and triton is not None and a.dtype==torch.complex64:
+                        phased = _phase_polar_inputs_gpu(a,s,g)
+                    else:
+                        arg = (2*math.pi/g.box_size)*(s[...,0,None,None]*g.coords[...,1]
+                                                     +s[...,1,None,None]*g.coords[...,0])
+                        phased = a[:,None]*torch.polar(torch.ones_like(arg),arg)
                 dynamic_cross.append((qlo,qhi,self._prepare_cross_harmonics(phased)))
                 del phased
+        if stencil_count > 1:
+            signature = self._observation_grid_signature()
+            width = q//stencil_count
+            return tuple(_PreparedPolarObservations(weakref.ref(g),signature,
+                         self.matrix_dtype,y.dtype,y.device,n,width,width,energy_harmonics,
+                         ((0,width,dynamic_cross[j][2]),) if n else ())
+                         for j in range(stencil_count))
         return _PreparedPolarObservations(weakref.ref(g),self._observation_grid_signature(),
             self.matrix_dtype,y.dtype,y.device,n,q,shift_chunk_size,
             energy_harmonics,tuple(dynamic_cross))
@@ -678,7 +926,11 @@ class PolarRingScorer:
                          weights=None, ctf=None, particle_rings=None, topk=16,
                          temperature=1.0, shift_chunk_size=None, view_chunk_size=None,
                          return_diagnostics=False, prepared_observations=None,
-                         profile_stages=False, lse_only=False):
+                         profile_stages=False, lse_only=False, shift_log_prior=None,
+                         gumbel_seed: int | None = None, return_pose_marginals=False,
+                         row_topk_group=None, mirror_cosine=False, fold_energy=False,
+                         quadrant_synthesis=None, real_fft=False, coeff_storage=None,
+                         _stencil_energy=None):
         """Stream direct-shift scores into a :class:`PoseShardSummary`.
 
         IDs use ``((q * V) + v) * Nphi + alpha``, exactly the flattened
@@ -686,11 +938,39 @@ class PolarRingScorer:
         pass inverse physical variance in ``weights`` (or a scalar variance
         as ``temperature``). Ties prefer smaller global IDs.
         GPU FP16/FP32 Top-K<=16 uses fused WMMA Fourier synthesis, energy,
-        FP32 LSE and Top-K with FP64/int64 public outputs and no angle tensor. The
+        FP32 LSE and Top-K with FP64/int64 public outputs. The
         portable path retains only one [N,Qchunk,Vchunk,Nphi] score block.
         Direct shifts avoid storing a full FTK reconstruction or pose tensor.
+        ``shift_log_prior`` is an additive [Q] or [N,Q] log prior, applied
+        AFTER likelihood temperature scaling. It is not implicitly normalized.
+        With return_pose_marginals, also return unperturbed angle log-sums
+        [N,Q,V] alongside the summary. No dense angle array is kept.
+        A ``gumbel_seed`` returns a GumbelPoseSummary with K distinct samples,
+        K+1 priority threshold and stable FP64 Horvitz--Thompson weights. LSE
+        always sums the UNPERTURBED scores. Philox counters use particle row
+        and global pose ID, independently of shift/view chunking. One full
+        WMMA synthesis pass is followed only by bounded collision-row refill;
+        retaining only two angles per row without this refill is not exact.
+        Default to quadrant synthesis with up to 8 logical view chunks
+        on gfx1201 (FP16, 64 harmonics, 256 angles, deterministic K=16).
+        An explicit row_topk_group of 1, 2, 4, 8 or 16 selects row
+        reduction alone unless a synthesis mode is also specified.
+        This batches up to that many logical view chunks per launch while
+        preserving their LSE reduction order. Only 16 selected rows per
+        particle and logical chunk need temporary angle scores for replay.
+        With row selection and Triton FP fusion enabled, mirror_cosine=True
+        shares the FP32 cosine prefix of reflected angles in the first pass.
+        quadrant_synthesis=True instead splits the harmonics by parity,
+        reconstructs all four quadrants and replays 16 rows per physical
+        tile. This changes FP32 addition order and can affect close ties.
+        Optional coeff_storage="fp16" requires this path.
+        Compress only the cross coefficients between the two WMMA kernels.
+        Accumulations remain FP32.
+        Unsupported cases fall back. Zero keeps the original implementation.
         Pass prepare_observations(...) via prepared_observations to reuse
         volume-independent FFT/packing work; omit all other observation inputs.
+        Set fold_energy=True during preparation to run a half-length energy
+        FFT. Both fold_energy and real_fft are passed to uncached preparation.
         The ordinary path still includes that preparation on every call.
         This inference-only helper disables autograd so earlier chunks can be freed.
         """
@@ -717,13 +997,36 @@ class PolarRingScorer:
                 raise ValueError(f"{name} must be a positive integer")
         if not math.isfinite(float(temperature)) or temperature <= 0:
             raise ValueError("temperature must be finite and positive")
+        if gumbel_seed is not None and (isinstance(gumbel_seed,bool)
+                or not isinstance(gumbel_seed,int) or not 0 <= gumbel_seed < 2**63):
+            raise ValueError("gumbel_seed must be an integer in [0,2**63)")
+        if gumbel_seed is not None and lse_only:
+            raise ValueError("gumbel_seed requires sampled poses, not lse_only")
+        if quadrant_synthesis is None:
+            quadrant_synthesis = row_topk_group is None and not mirror_cosine
+        if row_topk_group is None:
+            row_topk_group = 8
+        if type(row_topk_group) is not int or row_topk_group not in (0,1,2,4,8,16):
+            raise ValueError("row_topk_group must be 0, 1, 2, 4, 8 or 16")
+        if type(mirror_cosine) is not bool:
+            raise ValueError("mirror_cosine must be a bool")
+        if type(quadrant_synthesis) is not bool or (quadrant_synthesis and mirror_cosine):
+            raise ValueError("quadrant_synthesis must be a bool and excludes mirror_cosine")
+        sample_topk = topk
+        if gumbel_seed is not None:
+            topk += 1
         cached_observations = prepared_observations is not None
-        prep_start = begin_stage()
+        # Skip empty GPU event pairs for cached observations.
+        prep_start = None if cached_observations else begin_stage()
         if prepared_observations is None:
             prepared = self.prepare_observations(particles,ctf_params,shifts=shifts,
                 weights=weights,ctf=ctf,particle_rings=particle_rings,
-                shift_chunk_size=shift_chunk_size)
+                shift_chunk_size=shift_chunk_size,fold_energy=fold_energy,real_fft=real_fft)
         else:
+            if real_fft:
+                raise ValueError("set real_fft when preparing observations")
+            if fold_energy:
+                raise ValueError("set fold_energy when preparing observations")
             if any(value is not None for value in
                    (particles,ctf_params,shifts,weights,ctf,particle_rings)):
                 raise ValueError("prepared_observations requires all observation arguments omitted")
@@ -739,6 +1042,16 @@ class PolarRingScorer:
         g = self.grid
         n,q,v,nangles = prepared.particles,prepared.shifts,len(self.base_rotations),g.n_phi
         device = prepared.device
+        row_lse = (torch.empty((n,q,v), device=device, dtype=torch.float64
+                     if prepared.input_dtype == torch.complex128 else torch.float32)
+                   if return_pose_marginals else None)
+        log_prior = None
+        if shift_log_prior is not None:
+            log_prior = torch.as_tensor(shift_log_prior, device=device,
+                                       dtype=torch.float64 if prepared.input_dtype == torch.complex128 else torch.float32)
+            if log_prior.shape not in ((q,), (n,q)) or not bool(torch.isfinite(log_prior).all()):
+                raise ValueError("shift_log_prior must be finite [Q] or [N,Q]")
+            log_prior = log_prior.expand(n,q)
         shift_chunk_size = prepared.shift_chunk_size
         energy_harmonics,dynamic_cross = prepared.energy_harmonics,prepared.cross_harmonics
         if view_chunk_size is None:
@@ -750,7 +1063,8 @@ class PolarRingScorer:
             view_chunk_size = min(v,512,budget)
         fused = (device.type == "cuda" and triton is not None and self.matrix_dtype in
                  (torch.float16,torch.float32) and prepared.input_dtype == torch.complex64
-                 and topk <= 16 and 16 <= nangles <= 512 and nangles & (nangles-1) == 0
+                 and topk <= (17 if gumbel_seed is not None else 16)
+                 and 16 <= nangles <= 512 and nangles & (nangles-1) == 0
                  and q*v*nangles < 2**31)
         if n == 0:
             width = 0 if lse_only else min(topk,q*v*nangles)
@@ -760,35 +1074,112 @@ class PolarRingScorer:
         else:
             summary = None
         compact_merge = fused and (math.ceil(v/view_chunk_size)*len(dynamic_cross)>1)
+        row_mode = (row_topk_group > 0 and n > 0 and compact_merge and not lse_only
+                    and gumbel_seed is None and topk == 16 and self.matrix_dtype == torch.float16
+                    and g.bandlimit == 63 and nangles == 256 and v % view_chunk_size == 0
+                    and view_chunk_size % 64 == 0 and torch.version.hip is not None
+                    and getattr(torch.cuda.get_device_properties(device), "gcnArchName", "")
+                        .split(":")[0] == "gfx1201")
+        group = 1
+        if row_mode:
+            from ._polar_row_topk import row_summary
+            # The dominant temporary is complex64 [64,N*Qchunk,views].
+            # Bound its size and the int32 address range of the fused kernels.
+            per_chunk = n*view_chunk_size*(min(q,shift_chunk_size)*524+1024)
+            while (group < row_topk_group and v % (view_chunk_size*group*2) == 0
+                   and per_chunk*group*2 <= 2**30):
+                group *= 2
+            row_mode = per_chunk <= 2**30
+            if row_mode:
+                row_basis = F.pad(self._synthesis_basis.half(), (0,0,0,1))
+        quadrant = bool(row_mode and quadrant_synthesis)
+        if coeff_storage is not None:
+            if not quadrant or coeff_storage != "fp16":
+                raise ValueError("coeff_storage requires fp16 and active quadrant synthesis")
+        mirror = bool(row_mode and mirror_cosine and getattr(
+            getattr(getattr(triton, "knobs", None), "language", None), "default_fp_fusion", False))
+        physical_views = group * view_chunk_size
         compact_summaries = []
         chunks, peak_scores = 0, 0
-        for vlo in range(0,v,view_chunk_size) if n else ():
-            vhi = min(vlo+view_chunk_size,v)
+        # Bound outstanding ROCm work (including temporary GEMM allocations).
+        # A fence changes neither pose enumeration nor the reduction order.
+        queue_interval = 16
+        drain_queue = (device.type == "cuda" and torch.version.hip is not None
+                       and math.ceil(v/view_chunk_size)*len(dynamic_cross) > queue_interval)
+        queue_flushes = 0
+        for vlo in range(0,v,physical_views) if n else ():
+            vhi = min(vlo+physical_views,v)
             radial_start = begin_stage()
-            energy = self._energy_from_harmonics(energy_harmonics,vlo,vhi)
+            # Only share one complete half-period tile within a four-peak batch.
+            # Never retain streamed views or cache across changes of reference.
+            share = _stencil_energy is not None and quadrant and vhi-vlo == v
+            if share and _stencil_energy:
+                bank, source, energy = _stencil_energy
+                if bank is not self._energy_bank or source is not energy_harmonics:
+                    raise ValueError("Only stencils of the same batch and reference can share energy")
+            else:
+                energy = self._energy_from_harmonics(energy_harmonics,vlo,vhi,half_only=quadrant)
+                if share:
+                    _stencil_energy.extend((self._energy_bank, energy_harmonics, energy))
             end_stage("energy_and_radial_gemm_ms",radial_start)
             for qlo,qhi,harmonics in dynamic_cross:
                 radial_start = begin_stage()
-                raw = _static_harmonic_mm(harmonics,self._cross_bank,self.matrix_dtype,vlo,vhi)
-                coeff = raw.permute(1,2,0).reshape(n,qhi-qlo,vhi-vlo,g.bandlimit+1)
+                ra = rb = None
+                if coeff_storage is None:
+                    raw = _static_harmonic_mm(harmonics,self._cross_bank,self.matrix_dtype,vlo,vhi)
+                    coeff = raw.permute(1,2,0).reshape(n,qhi-qlo,vhi-vlo,g.bandlimit+1)
+                else:
+                    raw,ra,rb = _quadrant_coefficients(harmonics,self._cross_bank,vlo,vhi,coeff_storage)
+                    coeff = raw.permute(1,2,0,3).reshape(n,qhi-qlo,vhi-vlo,64,2)
                 end_stage("energy_and_radial_gemm_ms",radial_start)
-                if fused:
+                if row_mode:
+                    local = row_summary(coeff,energy,row_basis,temperature,qlo,vlo,v,
+                        view_chunk_size,log_prior,
+                        None if row_lse is None else row_lse[:,qlo:qhi,vlo:vhi],stage_events,
+                        mirror=mirror, quadrant=quadrant, ra=ra, rb=rb)
+                    peak_scores = n*(1 if quadrant else group)*topk*nangles
+                elif fused:
                     local = _fused_dft_summary(coeff,energy,self._synthesis_basis,
                         topk,temperature,qlo,vlo,v,g.n_phi,split_wmma=self.matrix_dtype==torch.float32,
-                        lse_only=lse_only,stage_timings=stage_events,public_output=not compact_merge)
+                        lse_only=lse_only,stage_timings=stage_events,public_output=not compact_merge,
+                        shift_log_prior=log_prior,gumbel_seed=gumbel_seed,
+                        full_pose_count=q*v*nangles,
+                        row_lse=None if row_lse is None else row_lse[:,qlo:qhi,vlo:vhi])
                 else:
                     scores = torch.fft.irfft(coeff,n=nangles,dim=-1)*(2*math.pi/nangles)-.5*energy[:,None]
+                    scores = scores.double()/temperature
+                    if log_prior is not None:
+                        scores += log_prior[:,qlo:qhi,None,None]
+                    if row_lse is not None:
+                        row_lse[:,qlo:qhi,vlo:vhi] = scores.logsumexp(-1)
                     ids = ((torch.arange(qlo,qhi,device=device)[:,None,None]*v
                             +torch.arange(vlo,vhi,device=device)[None,:,None])*nangles
                            +torch.arange(nangles,device=device)[None,None,:]).flatten()
-                    local = PoseShardSummary.from_scores(scores.flatten(1),topk,
-                                global_indices=ids,temperature=temperature)
                     if lse_only:
-                        local = PoseShardSummary(local.top_scores[:,:0],local.top_indices[:,:0],local.lse)
+                        local = PoseShardSummary(scores.new_empty((n,0),dtype=torch.float64),
+                            torch.empty((n,0),device=device,dtype=torch.int64),
+                            scores.flatten(1).logsumexp(1))
+                    elif gumbel_seed is not None:
+                        lse = scores.flatten(1).logsumexp(1)
+                        counters = torch.arange(n,device=device)[:,None]*(q*v*nangles)+ids[None,:]
+                        perturbed = scores.flatten(1)+_philox_gumbel(gumbel_seed,counters)
+                        selected = PoseShardSummary.from_scores(perturbed,topk,global_indices=ids)
+                        local = PoseShardSummary(selected.top_scores,selected.top_indices,lse)
+                    else:
+                        local = PoseShardSummary.from_scores(scores.flatten(1),topk,
+                                    global_indices=ids)
                     peak_scores = max(peak_scores,scores.numel())
                     del scores
                 merge_start = begin_stage()
                 if compact_merge:
+                    # A final shard may contain fewer poses than K+1 (e.g.
+                    # A=16, one remaining shift, requested stochastic K=16).
+                    # Keep the merge width uniform without inventing candidates.
+                    if not row_mode and local[0].shape[1] < topk:
+                        padding = topk-local[0].shape[1]
+                        local = (F.pad(local[0], (0,padding), value=-float("inf")),
+                                 F.pad(local[1], (0,padding), value=torch.iinfo(torch.int32).max),
+                                 local[2])
                     compact_summaries.append(local)
                 elif summary is None:
                     summary = local
@@ -799,14 +1190,26 @@ class PolarRingScorer:
                 end_stage("flash_reduce_stage2_ms",merge_start)
                 chunks += 1
                 del coeff, raw, local
+                if drain_queue and chunks % queue_interval == 0:
+                    torch.cuda.synchronize(device)
+                    queue_flushes += 1
+        if drain_queue and chunks % queue_interval:
+            torch.cuda.synchronize(device)
+            queue_flushes += 1
         if compact_summaries:
             merge_start = begin_stage()
             # Keep all intermediate chunk summaries FP32/INT32. Only the
             # final global summary is widened to the distributed API types.
             cs,ci,cz = (torch.stack([part[j] for part in compact_summaries],1).contiguous()
                         for j in range(3))
+            if row_mode:
+                # Restore view-major, shift-minor order before the LSE merge.
+                def unpack(t):
+                    return (t.unflatten(1, (-1, len(dynamic_cross))).transpose(2,3)
+                            .flatten(1,3).contiguous())
+                cs,ci,cz = map(unpack, (cs,ci,cz))
             width = cs.shape[-1]
-            nz = len(compact_summaries)
+            nz = cs.shape[1]
             if nz > 32:
                 splits = min(32,max(8,triton.next_power_of_2(triton.cdiv(nz,64))))
                 block = min(64,triton.next_power_of_2(triton.cdiv(nz,splits)))
@@ -824,17 +1227,45 @@ class PolarRingScorer:
                 triton.next_power_of_2(max(1,nz*width)),triton.next_power_of_2(nz),num_warps=4)
             summary = PoseShardSummary(out,indices,lse)
             end_stage("flash_reduce_stage2_ms",merge_start)
+        if gumbel_seed is not None:
+            # Recover each winning unperturbed score by replaying only O(NK)
+            # Philox counters; never revisit the full pose score grid.
+            count = min(sample_topk,q*v*nangles)
+            perturbed = summary.top_scores[:,:count]
+            indices = summary.top_indices[:,:count].contiguous()
+            counters = torch.arange(n,device=device,dtype=torch.int64)[:,None]*(q*v*nangles)+indices
+            if fused and n:
+                noise = torch.empty(indices.shape,device=device,dtype=torch.float32)
+                _polar_gumbel_replay_kernel[(triton.cdiv(indices.numel(),256),)](
+                    indices,noise,gumbel_seed,q*v*nangles,count,indices.numel(),256)
+            else:
+                noise = _philox_gumbel(gumbel_seed,counters)
+            unperturbed = perturbed.double()-noise.double()
+            threshold = (summary.top_scores[:,count]-summary.lse if count < q*v*nangles
+                         else torch.full_like(summary.lse,-torch.inf))
+            ht = gumbel_ht_weights(unperturbed-summary.lse[:,None],threshold)
+            normal = ht/ht.sum(-1,keepdim=True).clamp_min(torch.finfo(torch.float64).tiny)
+            summary = GumbelPoseSummary(unperturbed,indices,summary.lse,perturbed,
+                                       threshold,ht,normal)
         timings = {key:0. for key in ("particle_harmonic_prep_ms","energy_and_radial_gemm_ms",
                                      "dft_stage1_ms","flash_reduce_stage2_ms")}
         if stage_events is not None:
             torch.cuda.synchronize(device)
             for name,start,end in stage_events:
                 timings[name] += start.elapsed_time(end)
+        result = (summary, row_lse) if return_pose_marginals else summary
         if not return_diagnostics and not profile_stages:
-            return summary
-        return summary, {"objective":"polar_area_quadrature", "pose_count":q*v*nangles,
+            return result
+        return result, {"objective":"polar_area_quadrature", "pose_count":q*v*nangles,
             "score_chunks":chunks, "peak_score_elements":peak_scores,
-            "output_elements":summary.top_scores.numel()+summary.top_indices.numel()+summary.lse.numel(),
+            "row_topk_group":group if row_mode else 0,
+            "mirror_cosine":mirror,
+            "quadrant_synthesis":quadrant,
+            "coeff_storage":coeff_storage,
+            "logical_score_chunks":chunks*group,
+            "queue_flushes":queue_flushes,
+            "output_elements":(summary.top_scores.numel()+summary.top_indices.numel()
+                               +summary.lse.numel()+(0 if row_lse is None else row_lse.numel())),
             "pose_index_order":"q,v,alpha", "shift_chunk_size":shift_chunk_size,
             "view_chunk_size":view_chunk_size,"matrix_dtype":str(self.matrix_dtype),
             "cartesian_equivalent":False,"full_pose_scores_materialized":False,
@@ -846,7 +1277,10 @@ class PolarRingScorer:
             "observations_prepared":cached_observations,
             "prepared_observation_bytes":prepared.retained_bytes,
             "stage_timings_ms":timings if profile_stages else None,
-            "lse_only":lse_only,"topk_exact_refinement":fused and not lse_only}
+            "lse_only":lse_only,"topk_exact_refinement":fused and not lse_only,
+            "gumbel_sampling":gumbel_seed is not None,
+            "gumbel_uniform_bits":52 if gumbel_seed is not None else None,
+            "full_grid_synthesis_passes":1,"posterior_cdf_passes":0}
 
 
 def score_so3_polar_ring_fft(volume, particles, base_rotations=None, ctf_params=None,
@@ -879,12 +1313,32 @@ def score_so3_polar_online_lse(volume, particles, base_rotations=None, ctf_param
 
 
 if triton is not None:
-    @triton.jit
-    def _polar_weighted_inputs_kernel(Y, C, W, O, E, R: tl.constexpr,
-                                      A: tl.constexpr, TOTAL: tl.constexpr,
-                                      YS0: tl.constexpr, YS1: tl.constexpr, YS2: tl.constexpr,
-                                      CS0: tl.constexpr, CS1: tl.constexpr, CS2: tl.constexpr,
-                                      WS0: tl.constexpr, WS1: tl.constexpr, WS2: tl.constexpr,
+    @triton.jit(do_not_specialize=['R','TOTAL','CS0','WS0'])
+    def _cartesian_fold_energy_kernel(C, W, O, E, R, H: tl.constexpr, TOTAL,
+                                      CS0, CS1: tl.constexpr, CS2: tl.constexpr,
+                                      WS0, WS1: tl.constexpr, WS2: tl.constexpr,
+                                      BLOCK: tl.constexpr):
+        i = tl.program_id(0)*BLOCK+tl.arange(0,BLOCK)
+        n,r,a = i//(R*H),i//H%R,i%H
+        ci,wi = n*CS0+r*CS1+a*CS2,n*WS0+r*WS1+a*WS2
+        c0 = tl.load(C+ci,i<TOTAL,other=0)
+        c1 = tl.load(C+ci+H*CS2,i<TOTAL,other=0)
+        w0 = tl.load(W+wi,i<TOTAL,other=0)
+        w1 = tl.load(W+wi+H*WS2,i<TOTAL,other=0)
+        j = (i//H)*(2*H)+a
+        tl.store(O+j,w0*c0,i<TOTAL)
+        tl.store(O+j+H,w1*c1,i<TOTAL)
+        # Keep both products wide through the sum.
+        e0 = c0.to(tl.float64)*c0*w0
+        e1 = c1.to(tl.float64)*c1*w1
+        tl.store(E+i,e0+e1,i<TOTAL)
+
+    @triton.jit(do_not_specialize=['R', 'TOTAL', 'YS0', 'CS0', 'WS0'])
+    def _polar_weighted_inputs_kernel(Y, C, W, O, E, R,
+                                      A: tl.constexpr, TOTAL,
+                                      YS0, YS1: tl.constexpr, YS2: tl.constexpr,
+                                      CS0, CS1: tl.constexpr, CS2: tl.constexpr,
+                                      WS0, WS1: tl.constexpr, WS2: tl.constexpr,
                                       COMPLEX_C: tl.constexpr, BLOCK: tl.constexpr):
         i = tl.program_id(0)*BLOCK+tl.arange(0,BLOCK)
         n,r,a = i//(R*A),i//A%R,i%A
@@ -899,9 +1353,9 @@ if triton is not None:
         tl.store(O+2*i+1,wr*ym-wi*yr,i<TOTAL)
         tl.store(E+i,w*(cr*cr+cm*cm),i<TOTAL)
 
-    @triton.jit
-    def _polar_phase_inputs_kernel(Y, S, C, O, K: tl.constexpr, Q: tl.constexpr,
-                                   TOTAL: tl.constexpr, SN: tl.constexpr,
+    @triton.jit(do_not_specialize=['K', 'TOTAL'])
+    def _polar_phase_inputs_kernel(Y, S, C, O, K, Q: tl.constexpr,
+                                   TOTAL, SN: tl.constexpr,
                                    SQ: tl.constexpr, SC: tl.constexpr,
                                    D: tl.constexpr, BLOCK: tl.constexpr):
         i = tl.program_id(0)*BLOCK+tl.arange(0,BLOCK)
@@ -916,17 +1370,18 @@ if triton is not None:
         tl.store(O+2*i,yr*cs-yi*sn,i<TOTAL)
         tl.store(O+2*i+1,yr*sn+yi*cs,i<TOTAL)
 
-    @triton.jit
-    def _polar_energy_pack_kernel(F, W, O, S, N: tl.constexpr, R: tl.constexpr,
+    @triton.jit(do_not_specialize=['R'])
+    def _polar_energy_pack_kernel(F, W, O, S, N: tl.constexpr, R,
                                   A: tl.constexpr, TINY: tl.constexpr,
-                                  GAIN: tl.constexpr, BR: tl.constexpr):
+                                  GAIN: tl.constexpr, BR: tl.constexpr,
+                                  STEP: tl.constexpr):
         row = tl.program_id(0)
         h,n = row//N,row%N
         r = tl.arange(0,BR)
-        index = 2*((n*R+r)*A+2*h)
+        index = 2*((n*R+r)*A+STEP*h)
         w = tl.load(W+r,r<R,other=0)
-        real = tl.load(F+index,r<R,other=0)*w
-        imag = -tl.load(F+index+1,r<R,other=0)*w
+        real = (tl.load(F+index,r<R,other=0)*w).to(tl.float32)
+        imag = (-tl.load(F+index+1,r<R,other=0)*w).to(tl.float32)
         peak = tl.maximum(tl.max(tl.abs(real),0),tl.max(tl.abs(imag),0))
         scale = (peak.to(tl.int32,bitcast=True)&0x7f800000).to(tl.float32,bitcast=True)
         scale = tl.where(peak==0,1.,tl.maximum(scale/GAIN,1.1754943508222875e-38))
@@ -935,12 +1390,12 @@ if triton is not None:
         tl.store(O+row*(2*R)+R+r,tl.where(tl.abs(imag)<TINY,0.,imag),r<R)
         tl.store(S+row,scale)
 
-    @triton.jit
-    def _polar_validate_kernel(Y, C, W, S, O, R: tl.constexpr, A: tl.constexpr,
-                               TOTAL: tl.constexpr, SHIFTS: tl.constexpr,
-                               YS0: tl.constexpr, YS1: tl.constexpr, YS2: tl.constexpr,
-                               CS0: tl.constexpr, CS1: tl.constexpr, CS2: tl.constexpr,
-                               WS0: tl.constexpr, WS1: tl.constexpr, WS2: tl.constexpr,
+    @triton.jit(do_not_specialize=['R', 'TOTAL', 'YS0', 'CS0', 'WS0'])
+    def _polar_validate_kernel(Y, C, W, S, O, R, A: tl.constexpr,
+                               TOTAL, SHIFTS: tl.constexpr,
+                               YS0, YS1: tl.constexpr, YS2: tl.constexpr,
+                               CS0, CS1: tl.constexpr, CS2: tl.constexpr,
+                               WS0, WS1: tl.constexpr, WS2: tl.constexpr,
                                COMPLEX_C: tl.constexpr, BLOCK: tl.constexpr):
         i = tl.program_id(0)*BLOCK+tl.arange(0,BLOCK)
         n,r,a = i//(R*A),i//A%R,i%A
@@ -957,10 +1412,13 @@ if triton is not None:
                  &(w>=0)&(w!=float('inf'))&(s==s)&(tl.abs(s)!=float('inf')))
         tl.store(O+tl.program_id(0),tl.min(valid.to(tl.int32),0))
 
-    @triton.jit
-    def _polar_fold_pack_kernel(F, W, O, S, N: tl.constexpr, R: tl.constexpr,
+    @triton.jit(do_not_specialize=['R','Q0'])
+    def _polar_fold_pack_kernel(F, W, O, S, N: tl.constexpr, R,
                                 A: tl.constexpr, TINY: tl.constexpr,
-                                GAIN: tl.constexpr, BR: tl.constexpr):
+                                GAIN: tl.constexpr, BR: tl.constexpr,
+                                Q0=0, WIDTH: tl.constexpr=0,
+                                TOTAL: tl.constexpr=0, CHUNK: tl.constexpr=0,
+                                HARMONICS: tl.constexpr=0):
         row = tl.program_id(0)
         h,n = row//N,row%N
         r = tl.arange(0,BR)
@@ -975,16 +1433,26 @@ if triton is not None:
         scale = (peak.to(tl.int32,bitcast=True)&0x7f800000).to(tl.float32,bitcast=True)
         scale = tl.where(peak==0,1.,tl.maximum(scale/GAIN,1.1754943508222875e-38))
         real,imag = (real/scale).to(O.dtype.element_ty),(imag/scale).to(O.dtype.element_ty)
+        if WIDTH:
+            # Tile-major layout for direct packing across chunk boundaries,
+            # including the final short chunk.
+            particle = n//WIDTH
+            q = Q0+n%WIDTH
+            base = (q//CHUNK)*CHUNK
+            batch = N//WIDTH
+            span = tl.minimum(CHUNK,TOTAL-base)
+            row = base*batch*HARMONICS+(h*batch+particle)*span+(q-base)
         tl.store(O+row*(2*R)+r,tl.where(tl.abs(real)<TINY,0.,real),r<R)
         tl.store(O+row*(2*R)+R+r,tl.where(tl.abs(imag)<TINY,0.,imag),r<R)
-        tl.store(S+row,scale)
+        tl.store(S+row,tl.where(peak==0,1.1754943508222875e-38,scale))
 
-    @triton.jit
+    @triton.jit(do_not_specialize=['K'])
     def _polar_static_mm_kernel(A, B, SA, SB, O, M: tl.constexpr,
                                 V: tl.constexpr, FULLV: tl.constexpr,
-                                VLO, K: tl.constexpr,
+                                VLO, K,
                                 COMPACT: tl.constexpr, SPLIT: tl.constexpr,
-                                BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
+                                BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+                                RA=None, RB=None, SHIFT_CONTIGUOUS: tl.constexpr=False):
         h = tl.program_id(2)
         mi = tl.program_id(0)*BM+tl.arange(0,BM)
         jj = tl.program_id(1)*BN+tl.arange(0,BN)
@@ -1015,17 +1483,44 @@ if triton is not None:
                 acc = tl.dot(a,b,acc)
         sa = tl.load(SA+h*M+mi,mi<M,other=1)
         sb = tl.load(SB+h*FULLV+VLO+jj//2,jj<2*V,other=1)
+        if RA is not None:
+            sa = sa / tl.load(RA+mi,mi<M,other=1)
+            sb = sb / tl.load(RB+jj//2,jj<2*V,other=1)
         result = (acc*sa[:,None])*sb[None,:]
-        tl.store(O+(h*M+mi[:,None])*(2*V)+jj[None,:],result,
-                 (mi[:,None]<M)&(jj[None,:]<2*V))
+        if SHIFT_CONTIGUOUS:
+            offset = (h*(2*V)+jj[None,:])*M+mi[:,None]
+        else:
+            offset = (h*M+mi[:,None])*(2*V)+jj[None,:]
+        tl.store(O+offset,result,(mi[:,None]<M)&(jj[None,:]<2*V))
 
     @triton.jit
-    def _polar_synthesize_rows(C, E, F, n, rows, valid,
+    def _polar_gumbel(SEED, offset):
+        a,b,_,_ = tl.randint4x(SEED,offset.to(tl.uint64))
+        bits = a.to(tl.uint64)*1048576+(b.to(tl.uint64)>>12)
+        tail_bits = tl.minimum(bits,4503599627370495-bits)
+        tail = (tail_bits.to(tl.float32)+.5)*2.220446049250313e-16
+        exponential = tl.where(bits < 2251799813685248,
+            -libdevice.log(tail),-libdevice.log1p(-tail))
+        return -libdevice.log(exponential)
+
+    @triton.jit(do_not_specialize=['SEED'])
+    def _polar_gumbel_replay_kernel(I,O,SEED,TOTAL:tl.constexpr,
+                                     K:tl.constexpr,COUNT:tl.constexpr,
+                                     BLOCK:tl.constexpr):
+        j = tl.program_id(0)*BLOCK+tl.arange(0,BLOCK)
+        ids = tl.load(I+j,j<COUNT,other=0).to(tl.int64)
+        counter = (j//K).to(tl.int64)*TOTAL+ids
+        tl.store(O+j,_polar_gumbel(SEED,counter),j<COUNT)
+
+    @triton.jit
+    def _polar_synthesize_rows(C, E, F, P, n, rows, valid,
                                Q: tl.constexpr, V: tl.constexpr, H: tl.constexpr,
                                A: tl.constexpr, TEMP: tl.constexpr,
                                SPLIT_WMMA: tl.constexpr, BM: tl.constexpr,
                                KD: tl.constexpr, SN: tl.constexpr,
-                               SR: tl.constexpr, SH: tl.constexpr):
+                               SR: tl.constexpr, SH: tl.constexpr,
+                               QLO,HAS_PRIOR:tl.constexpr,
+                               PN:tl.constexpr,PQ:tl.constexpr):
         modes = tl.arange(0,KD)
         angles = tl.arange(0,A)
         # Real Fourier series: Re(c0), Re(c1..L), Im(c1..L).
@@ -1055,25 +1550,33 @@ if triton is not None:
                 acc = tl.dot(hi,blo,acc)
         cross = acc*scale[:,None]*(6.283185307179586/(A*A))
         energy = tl.load(E+(n*V+rows[:,None]%V)*A+angles[None,:],valid[:,None],other=0)
-        return tl.where(valid[:,None],(cross-.5*energy)/TEMP,-float('inf'))
+        score = (cross-.5*energy)/TEMP
+        if HAS_PRIOR:
+            prior = tl.load(P+n*PN+(QLO+rows//V)*PQ,valid,other=0)
+            score += prior[:,None]
+        return tl.where(valid[:,None],score,-float('inf'))
 
-    @triton.jit
-    def _polar_dft_topk_kernel(C, E, F, TS, TI, Z, N: tl.constexpr,
+    @triton.jit(do_not_specialize=['SEED'])
+    def _polar_dft_topk_kernel(C, E, F, P, TS, TI, Z, N: tl.constexpr,
                                Q: tl.constexpr, V: tl.constexpr, H: tl.constexpr,
                                A: tl.constexpr, FULLV: tl.constexpr, QLO, VLO,
                                TEMP: tl.constexpr, ROWK: tl.constexpr,
                                SPLIT_WMMA: tl.constexpr, BM: tl.constexpr,
                                KD: tl.constexpr, SN: tl.constexpr,
-                               SR: tl.constexpr, SH: tl.constexpr):
+                               SR: tl.constexpr, SH: tl.constexpr,
+                               HAS_PRIOR:tl.constexpr,PN:tl.constexpr,PQ:tl.constexpr,
+                               GUMBEL:tl.constexpr,SEED,TOTAL:tl.constexpr):
         n, tile = tl.program_id(0),tl.program_id(1)
         rows = tile*BM+tl.arange(0,BM)
         angles = tl.arange(0,A)
-        score = _polar_synthesize_rows(C,E,F,n,rows,rows<Q*V,
-            Q,V,H,A,TEMP,SPLIT_WMMA,BM,KD,SN,SR,SH)
+        score = _polar_synthesize_rows(C,E,F,P,n,rows,rows<Q*V,
+            Q,V,H,A,TEMP,SPLIT_WMMA,BM,KD,SN,SR,SH,QLO,HAS_PRIOR,PN,PQ)
         maximum = tl.max(score,1)
         mass = tl.sum(tl.exp(score-tl.where(rows<Q*V,maximum,0.)[:,None]),1)
         tl.store(Z+n*Q*V+rows,maximum+tl.log(mass),rows<Q*V)
         ids = ((QLO+rows//V)*FULLV+VLO+rows%V)[:,None]*A+angles[None,:]
+        if GUMBEL:
+            score += _polar_gumbel(SEED,n.to(tl.int64)*TOTAL+ids.to(tl.int64))
         for k in range(ROWK):
             best = tl.max(score,1)
             index = tl.min(tl.where(score==best[:,None],ids,0x7fffffff),1)
@@ -1103,7 +1606,11 @@ if triton is not None:
             if TOPK > 0:
                 offset = chunk*CHUNK*ROWK+j-BK
                 ss = tl.load(S+n*ROWS*ROWK+offset,(j>=BK)&(j<BK+CHUNK*ROWK)&(offset<ROWS*ROWK),other=-float('inf'))
-                ii = tl.load(I+n*ROWS*ROWK+offset,(j>=BK)&(j<BK+CHUNK*ROWK)&(offset<ROWS*ROWK),other=0x7fffffff)
+                if I is None:
+                    # One maximum per row, already in ascending local row order.
+                    ii = tl.where((j>=BK)&(j<BK+CHUNK)&(offset<ROWS),offset,0x7fffffff)
+                else:
+                    ii = tl.load(I+n*ROWS*ROWK+offset,(j>=BK)&(j<BK+CHUNK*ROWK)&(offset<ROWS*ROWK),other=0x7fffffff)
                 ss = tl.where(j<BK,tl.gather(rs,j%BK,0),ss)
                 ii = tl.where(j<BK,tl.gather(ri,j%BK,0),ii)
                 rs = tl.full((BK,),-float('inf'),tl.float32)
@@ -1138,12 +1645,14 @@ if triton is not None:
             tl.store(OI+n*TOPK+k,index)
             score = tl.where(ids==index,-float('inf'),score)
 
-    @triton.jit
-    def _polar_refine_rows_kernel(C,E,F,PS,PI,OS,OI,Q:tl.constexpr,V:tl.constexpr,
+    @triton.jit(do_not_specialize=['SEED'])
+    def _polar_refine_rows_kernel(C,E,F,P,PS,PI,OS,OI,Q:tl.constexpr,V:tl.constexpr,
                                   H:tl.constexpr,A:tl.constexpr,FULLV:tl.constexpr,
                                   QLO,VLO,TEMP:tl.constexpr,TOPK:tl.constexpr,
                                   SPLIT_WMMA:tl.constexpr,BM:tl.constexpr,KD:tl.constexpr,
-                                  SN:tl.constexpr,SR:tl.constexpr,SH:tl.constexpr):
+                                  SN:tl.constexpr,SR:tl.constexpr,SH:tl.constexpr,
+                                  HAS_PRIOR:tl.constexpr,PN:tl.constexpr,PQ:tl.constexpr,
+                                  GUMBEL:tl.constexpr,SEED,TOTAL:tl.constexpr):
         # Any omitted angle has two retained predecessors. It can enter the
         # global Top-K only if BOTH predecessors are in the preliminary Top-K.
         # Refine at most floor(K/2) rows per particle, wholly on the GPU.
@@ -1158,10 +1667,13 @@ if triton is not None:
         rows = (rowid//FULLV-QLO)*V+rowid%FULLV-VLO
         angles = tl.arange(0,A)
         if tl.sum(refine.to(tl.int32),0)>0:
-            score = _polar_synthesize_rows(C,E,F,n,rows,refine,Q,V,H,A,TEMP,SPLIT_WMMA,BM,KD,SN,SR,SH)
+            score = _polar_synthesize_rows(C,E,F,P,n,rows,refine,Q,V,H,A,TEMP,
+                SPLIT_WMMA,BM,KD,SN,SR,SH,QLO,HAS_PRIOR,PN,PQ)
         else:
             score = tl.full((BM,A),-float('inf'),tl.float32)
         ids = rowid[:,None]*A+angles[None,:]
+        if GUMBEL:
+            score += _polar_gumbel(SEED,n.to(tl.int64)*TOTAL+ids.to(tl.int64))
         for rank in range(TOPK):
             best = tl.max(score,1)
             index = tl.min(tl.where((score==best[:,None])&refine[:,None],ids,0x7fffffff),1)
@@ -1170,9 +1682,9 @@ if triton is not None:
             tl.store(OI+offset,index,r<TOPK)
             score = tl.where(ids==index[:,None],-float('inf'),score)
 
-    @triton.jit
-    def _polar_pack_complex_kernel(X, O, S, ROWS: tl.constexpr, R: tl.constexpr,
-                                   S0: tl.constexpr, S1: tl.constexpr, S2: tl.constexpr,
+    @triton.jit(do_not_specialize=['R', 'S0', 'S1'])
+    def _polar_pack_complex_kernel(X, O, S, ROWS: tl.constexpr, R,
+                                   S0, S1, S2: tl.constexpr,
                                    RHS: tl.constexpr, TINY: tl.constexpr,
                                    GAIN: tl.constexpr, BLOCK: tl.constexpr):
         row = tl.program_id(0)
@@ -1189,7 +1701,7 @@ if triton is not None:
         imag = (imag/scale).to(O.dtype.element_ty)
         real = tl.where(tl.abs(real)<TINY,0.,real)
         imag = tl.where(tl.abs(imag)<TINY,0.,imag)
-        tl.store(S+row,scale)
+        tl.store(S+row,tl.where(peak==0,1.1754943508222875e-38,scale))
         if RHS:
             index = batch*(4*R*ROWS)+r*(2*ROWS)+j
             tl.store(O+index,real,r<R)
@@ -1258,6 +1770,26 @@ def _packed_complex_half_mm(a,b,matrix_dtype):
     return out
 
 
+def _cartesian_polar_products(c,w,fold_energy):
+    """Return the full cross multiplier and full or paired energy rings."""
+    if not fold_energy:
+        return w*c.conj(),w*c.abs().square()
+    if (c.is_cuda and c.numel() and triton is not None
+            and c.dtype == w.dtype == torch.float32):
+        c,w = c.resolve_neg(),w.resolve_neg()
+        n,r,a = c.shape
+        cross = c.new_empty(c.shape)
+        energy = c.new_empty((n,r,a//2),dtype=torch.float64)
+        size = energy.numel()
+        _cartesian_fold_energy_kernel[(triton.cdiv(size,256),)](
+            c,w,cross,energy,r,a//2,size,*c.stride(),*w.stride(),256,num_warps=4)
+        return cross,energy
+    cross = w*c.conj()
+    power = c.to(torch.complex128 if c.is_complex() else torch.float64).abs().square()
+    e0,e1 = (w*power).chunk(2,-1)
+    return cross,(e0+e1).to(cross.real.dtype)
+
+
 def _weighted_polar_inputs_gpu(y,c,w):
     a = torch.empty_like(y,memory_format=torch.contiguous_format)
     b = torch.empty(y.shape,device=y.device,dtype=torch.float32)
@@ -1314,6 +1846,8 @@ def _prepare_static_harmonics(b, matrix_dtype):
         if matrix_dtype != torch.float32:
             packed = (packed/scale.repeat_interleave(2,-1)[:,None]).to(matrix_dtype)
             packed = torch.where(packed.abs()<torch.finfo(matrix_dtype).tiny,0.,packed)
+            if matrix_dtype == torch.float16:
+                scale = scale.masked_fill(peak == 0, torch.finfo(torch.float32).tiny)
         return {"packed":packed.contiguous(),"scale":scale,"views":v,"rings":r,"compact":True}
     # [Re A, Im A] @ [[Re B, Im B],[-Im B, Re B]].
     packed = torch.stack((torch.cat((br,-bi),dim=1),
@@ -1351,6 +1885,7 @@ def _prepare_dynamic_harmonics(a, matrix_dtype):
             scale = _power2_row_scale(aa,-1)
             if matrix_dtype == torch.float16:
                 scale = (scale/16384.).clamp_min(torch.finfo(torch.float32).tiny)
+                scale = scale.masked_fill((aa == 0).all(-1,keepdim=True), torch.finfo(torch.float32).tiny)
             packed = (aa/scale).to(matrix_dtype)
             packed = torch.where(packed.abs()<torch.finfo(matrix_dtype).tiny,0.,packed)
             scales = scale.squeeze(-1)
@@ -1359,6 +1894,36 @@ def _prepare_dynamic_harmonics(a, matrix_dtype):
         packed = torch.cat((a.real,a.imag),-1).to(dtype)
         scales = None
     return {"packed":packed,"scale":scales,"shape":(h,n,r)}
+
+
+def _quadrant_coefficients(dynamic, bank, vlo, vhi, storage, *, shift_contiguous=False):
+    """Write real/imag pairs directly in the input dtype of the angular dot.
+
+    For FP16 the packed radial inputs are bounded by 2**15. For K=2*r
+    terms a separable power-of-two divisor (2**15 max_h SA) *
+    (ceil_pow2(K) max_h SB) bounds each output component by about 2**15.
+    Both factors are constant across h, so restore them AFTER synthesis.
+    Tiny components can underflow.
+    FP32 with adjacent shifts isolates the effect of layout in Phase 1.
+    """
+    h,n,r = dynamic["shape"]
+    if (storage not in ("fp16","fp32") or h != 64 or not bank.get("compact")
+            or dynamic["packed"].dtype != torch.float16 or bank["packed"].dtype != torch.float16):
+        raise ValueError("expected compact FP16 radial operands and fp16 or fp32 storage")
+    v = vhi-vlo
+    sa,sb = dynamic["scale"],bank["scale"]
+    ra = rb = None
+    if storage == "fp16":
+        ra = sa.amax(0)*32768.
+        rb = sb[:,vlo:vhi].amax(0)*triton.next_power_of_2(2*r)
+    dtype = torch.float16 if storage == "fp16" else torch.float32
+    shape = (h,v,2,n) if shift_contiguous else (h,n,v,2)
+    out = torch.empty(shape,device=sa.device,dtype=dtype)
+    bm,bn = (64,128) if n >= 64 else (16,64)
+    _polar_static_mm_kernel[(triton.cdiv(n,bm),triton.cdiv(2*v,bn),h)](
+        dynamic["packed"],bank["packed"],sa,sb,out,n,v,bank["views"],vlo,2*r,
+        True,False,bm,bn,32,ra,rb,shift_contiguous,num_warps=4,num_stages=1)
+    return out,ra,rb
 
 
 def _static_harmonic_mm(a, bank, matrix_dtype, vlo=0, vhi=None):
@@ -1386,9 +1951,16 @@ def _static_harmonic_mm(a, bank, matrix_dtype, vlo=0, vhi=None):
 
 def _fused_dft_summary(coeff, energy, basis, topk, temperature, qlo, vlo, fullv, angles,
                        *, split_wmma=True, lse_only=False, stage_timings=None,
-                       public_output=True):
+                       public_output=True,shift_log_prior=None,gumbel_seed=None,
+                       full_pose_count=None, row_lse=None):
     from .distributed import PoseShardSummary
     n,q,v,h = coeff.shape
+    if full_pose_count is None:
+        full_pose_count = (qlo+q)*fullv*angles
+    prior = energy if shift_log_prior is None else shift_log_prior
+    pn,pq = (0,0) if shift_log_prior is None else shift_log_prior.stride()
+    stochastic = gumbel_seed is not None
+    seed = 0 if gumbel_seed is None else gumbel_seed
     # On gfx1201 the one-pass A=256 synthesis benefits from 32-row WMMA
     # tiles and contiguous harmonic loads; larger tiles spill registers.
     tuned_half = not split_wmma and angles == 256 and h == 64 and q*v >= 64
@@ -1412,11 +1984,14 @@ def _fused_dft_summary(coeff, energy, basis, topk, temperature, qlo, vlo, fullv,
     coeff = coeff.resolve_conj()
     sn,sr,sh = coeff.stride(0),coeff.stride(2),coeff.stride(3)
     c = torch.view_as_real(coeff)
-    _polar_dft_topk_kernel[(n,tiles)](c,energy,basis,
+    _polar_dft_topk_kernel[(n,tiles)](c,energy,basis,prior,
         scores,ids,z,n,q,v,h,angles,fullv,qlo,vlo,float(temperature),rowk,split_wmma,bm,
-        kd,sn,sr,sh,num_warps=4,num_stages=1)
+        kd,sn,sr,sh,shift_log_prior is not None,pn,pq,stochastic,seed,full_pose_count,
+        num_warps=4,num_stages=1)
     if events:
         events[1].record()
+    if row_lse is not None:
+        row_lse.copy_(z.view(n,q,v))
     splits = min(32,max(8,triton.next_power_of_2(triton.cdiv(q*v,128)))) if q*v >= 64 else 1
     chunk = min(64,triton.next_power_of_2(triton.cdiv(q*v,splits)))
     # Each split streams compact rows, retaining only K scores in registers.
@@ -1440,8 +2015,10 @@ def _fused_dft_summary(coeff, energy, basis, topk, temperature, qlo, vlo, fullv,
     if refine:
         rs = torch.empty((n,(width+1)*width),device=coeff.device,dtype=torch.float32)
         ri = torch.empty_like(rs,dtype=torch.int32)
-        _polar_refine_rows_kernel[(n,)](c,energy,basis,first_s,first_i,rs,ri,
-            q,v,h,angles,fullv,qlo,vlo,float(temperature),width,split_wmma,16,kd,sn,sr,sh,
+        _polar_refine_rows_kernel[(n,)](c,energy,basis,prior,first_s,first_i,rs,ri,
+            q,v,h,angles,fullv,qlo,vlo,float(temperature),width,split_wmma,
+            max(16,triton.next_power_of_2(width)),kd,sn,sr,sh,
+            shift_log_prior is not None,pn,pq,stochastic,seed,full_pose_count,
             num_warps=4,num_stages=1)
         _polar_summary_reduce_kernel[(n,)](rs,ri,first_z,out,indices,lse,(width+1)*width,1,width,
             triton.next_power_of_2((width+1)*width),1,num_warps=4)
@@ -1862,7 +2439,8 @@ def subspace_gaussian_prune(observations, dictionary, *, rank=None, basis=None,
     if basis is None:
         if isinstance(rank, bool) or not isinstance(rank, int) or not 0 <= rank <= min(m, d):
             raise ValueError("rank must be an integer in [0,min(M,D)]")
-        u = torch.linalg.svd(h, full_matrices=False).Vh[:rank].T if rank else h.new_empty((d, 0))
+        h_svd = h.detach().cpu() if (h.is_cuda and getattr(torch.version, "hip", None)) else h
+        u = torch.linalg.svd(h_svd, full_matrices=False).Vh[:rank].T.to(h.device) if rank else h.new_empty((d, 0))
     else:
         if rank is not None:
             raise ValueError("supply basis or rank, not both")

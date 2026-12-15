@@ -1,75 +1,173 @@
-# TritonCryoEM (`v0.2.1`) —— 中文说明文档
+# TritonCryoEM (`v0.2.3`) —— 中文说明文档
 
-**[English README](README.md) | 中文文档 | [算子与流程选型指南 (docs/OPERATOR_SELECTION_GUIDE_ZH.md)](docs/OPERATOR_SELECTION_GUIDE_ZH.md) | [版本演进路线图 (docs/ROADMAP_ZH.md)](docs/ROADMAP_ZH.md) | [论文预印本 PDF（bioRxiv 形式审查中）](paper/TritonCryoEM_bioRxiv_Preprint.pdf)**
+**[English README](README.md) | 中文文档 | [复现图 1 (docs/EMPIAR_10028_ZH.md)](docs/EMPIAR_10028_ZH.md)（[English](docs/EMPIAR_10028.md)） | [当前活跃算子数学实现 (docs/V023_ACTIVE_OPERATORS_ZH.md)](docs/V023_ACTIVE_OPERATORS_ZH.md) | [算子与流程选型指南 (docs/OPERATOR_SELECTION_GUIDE_ZH.md)](docs/OPERATOR_SELECTION_GUIDE_ZH.md) | [版本演进路线图 (docs/ROADMAP_ZH.md)](docs/ROADMAP_ZH.md)**
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1AtxKD1TFsxyppoJvQfzZQDQEpY5BNyFt)
 [![代码 DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25093950.svg)](https://doi.org/10.5281/zenodo.25093950)
 [![密度图与 wwPDB 质检报告](https://img.shields.io/badge/Zenodo_%E5%AF%86%E5%BA%A6%E5%9B%BE%E4%B8%8E_wwPDB-10.5281%2Fzenodo.25140511-1678C2.svg)](https://doi.org/10.5281/zenodo.25140511)
 [![License: MIT](https://img.shields.io/badge/License-MIT-004B87.svg)](LICENSE)
-[![Version 0.2.1](https://img.shields.io/badge/version-0.2.1-2E6A9B.svg)](pyproject.toml)
+[![Version 0.2.3](https://img.shields.io/badge/version-0.2.3-2E6A9B.svg)](pyproject.toml)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-2E6A9B.svg)](pyproject.toml)
 [![Backends: AMD ROCm & NVIDIA CUDA](https://img.shields.io/badge/Triton-AMD%20ROCm%20%7C%20NVIDIA%20CUDA-C78A49.svg)](triton_cryoem_kernels.py)
-[![RELION 4/5 即插即用](https://img.shields.io/badge/RELION_4_%2F_5-%E5%8D%B3%E6%8F%92%E5%8D%B3%E7%94%A8%E6%A1%A5%E6%8E%A5-2A7B76.svg)](triton_cryoem/relion_bridge.py)
+[![RELION 3.1/4/5 External 作业与 external_reconstruct](https://img.shields.io/badge/RELION_3.1_%2F_4_%2F_5-External_job_%26_external__reconstruct-2A7B76.svg)](triton_cryoem/relion_bridge.py)
 
-**纯 Python + OpenAI Triton 实现的冷冻电镜零先验三维从头建模（`Ab-Initio`）、三维傅里叶角度精修（`Refine3D`）、单颗粒欠焦精修（`CtfRefine`）、无锁加权三维反投影与二维（`颗粒 × 姿态`）多卡并行算子库。同一份 Python 源码无需编译 C++ 即可直接运行在 AMD（`ROCm`）与 NVIDIA（`CUDA`）显卡上。**
+**TritonCryoEM 是一个研究原型：用 OpenAI Triton 编写的冷冻电镜单颗粒 GPU 算子库，附带端到端重构驱动程序与 RELION 桥接。** 算子覆盖初始模型生成（`Ab-Initio`）、三维傅里叶角度搜索（`Refine3D`）、单颗粒欠焦精修（`CtfRefine`）、不使用原子写的加权三维反投影，以及二维多卡分片。同一份 Python 源码无需编译 C++ 即可运行在 AMD（`ROCm`）与 NVIDIA（`CUDA`）显卡上。
 
-![图 1 — 架构总览与 EMPIAR-10028 80S 核糖体子集验证](figures/fig1_overview_and_80S_ribosome.png)
-<p align="center"><sub><em>图 1 — 跨显卡 Triton 算子管线与 EMPIAR-10028 80S 核糖体（D=192）金标准双半图重构验证。</em></sub></p>
+> [!NOTE]
+> **状态。** `v0.2.3` 为研究版本。下文结果均为每次运行使用单张 GPU 的实测，尚未经同行评审。本软件目前还不能替代完整的数据处理软件包：挑颗粒、运动校正与 CTF 估计仍需由 RELION 或同类工具完成。见[局限性](#局限性)。
 
-![图 2 — 全集 93,650 颗粒 EMPIAR-10028 80S 核糖体整体密度、原子模型嵌合与 Guinier 锐化](figures/fig4_full94k_80S_atomic_fit_and_guinier.png)
-<p align="center"><sub><em>图 2 — 全集 93,650 颗粒 80S 核糖体单趟快速重构（3.35 Å，E+M 纯算子 GPU 合计 21.62 s）、rRNA 碱基对与芳香族侧链电子密度嵌合及自动 Guinier 锐化。</em></sub></p>
+**从哪里开始**
+
+| 目标 | 入口 | 成本 |
+|---|---|---|
+| 检查 GPU 与 Python 环境是否可用 | [教程第 1 步](docs/EMPIAR_10028_ZH.md#1-先用四张合成颗粒检查环境)：四张合成颗粒、两项测试 | 数分钟，无需下载数据 |
+| 复现图 1（80S，3.12 Å） | [docs/EMPIAR_10028_ZH.md](docs/EMPIAR_10028_ZH.md)（[English](docs/EMPIAR_10028.md)） | 下载约 51 GiB，RX 9070 XT 上约 48 分钟 |
+| 复现图 2（链霉亲和素，2.64 Å） | [docs/EMPIAR_10335_ZH.md](docs/EMPIAR_10335_ZH.md)（[English](docs/EMPIAR_10335.md)） | 下载约 753 MB，RX 9070 XT 上 Phase 1–3 计算约 7.5 分钟 |
+| 从 Python 调用算子 | [Python API](#python-api兼容-warpemtorch-projectors-坐标约定) | — |
+| 在已有 RELION 项目中使用 | [RELION 集成](#relion-31--4--5-集成triton-cryoem-relion) | — |
+| 测试自己 GPU 的耗时 | [社区 GPU 基准测试](#社区-gpu-基准测试3-分钟便携工具包) | 约 3 分钟 |
+
+![图 1 — TritonCryoEM v0.2.3 零先验 80S 核糖体盲重构（3.12 Å，47 分 53 秒）与沉积模型 3J79+3J7A 刚体嵌合](figures/v020/fig_v023_80S_blind_pdb_validation.png)
+<p align="center"><sub><em>图 1 — 零先验 80S 核糖体盲重构（EMPIAR-10028，93,396 颗粒，C1，单张 AMD RX 9070 XT，端到端墙钟 47 分 53 秒，峰值已分配显存 4.08 GiB）：(A) 手性校正后的盲重构密度图（盲重构原始输出与 EMD-2660 手性相反）与沉积模型 3J79（60S）+ 3J7A（40S）的刚体嵌合，未移动任何原子（地图—模型 FSC₀.₅ = 3.69 Å，CC<sub>mask</sub> = 0.663；774 个芳香族残基的局部 CC 中位数 0.768）；(B–D) 4× 傅里叶插值等值网格特写（仅为显示上采样）：60S 链 U 芳香族螺旋（Phe50–Phe53）、链 K 堆叠酚环（Tyr166–Tyr167）与一段 rRNA 碱基对双链；(E) 经相位随机化校正的半图 FSC（Chen et al., 2013），0.143 阈值下 3.12 Å；(F) 端到端分阶段耗时拆解（Stage 0 占 45.3%）。</em></sub></p>
+
+![图 2 — TritonCryoEM v0.2.3 含 4 px 随机平移的 52 kDa 链霉亲和素（EMPIAR-10335，2.64 Å / 2.65 Å）、PDB 6J6K 刚体核验与活跃算子加速比](figures/v020/fig_v023_10335_jitter4_pdb_validation.png)
+<p align="center"><sub><em>图 2 — 52 kDa 链霉亲和素（EMPIAR-10335，11,402 颗粒，D2）。先用沉积 STAR 中的原点将颗粒重新居中，再给每张颗粒加一个方向随机、长度为 3.5–4.5 px 的合成位移；拟合过程既不使用沉积位姿，也不使用位移标签。Phase 1–3 在单张 RX 9070 XT 上耗时 7 分 29 秒；本次运行不含 Stage 0。(A) 手性校正后的原生 128³ 密度图与 PDB 6J6K 四聚体（A–D 链）刚体嵌合（CC<sub>mask</sub> = 0.807；地图—模型 FSC₀.₅ = 2.93 Å）；(B–C) 4× 傅里叶插值等值网格特写（仅为显示上采样）：Trp21/Tyr22/Phe29 芳香族侧链（4.0σ）与高阈值下的 Trp92 吲哚环（7.5σ，local CC = 0.909）；(D) 128 次重复的相位随机化 FSC（原生 128³ 2.64 Å / 1.5× 192³→128³ 2.65 Å）；(E) P1–P3 端到端消融瀑布图；(F) v0.2.3 各活跃 GPU/数学算子的单批成对加速比与 FP64 精度检验。</em></sub></p>
 
 ---
 
-## 近期版本更新（`v0.2.1` 与 `v0.2.0`）
+## 复现图 1 与图 2
 
-![图 3 — TritonCryoEM v0.2.1 零先验 80S 核糖体从头建模与原生二维多卡并行架构](figures/v020/fig_v021_abinitio_and_multigpu.png)
-<p align="center"><sub><em>图 3 — TritonCryoEM v0.2.1：单张 RX 9070 XT 上从高斯白噪声出发的零先验 80S 核糖体从头建模（4,096 颗粒，中位姿态误差 3.05°，峰值显存仅 0.44 GiB）及原生二维（颗粒 × 姿态）多卡并行分片。</em></sub></p>
+**图 1（EMPIAR-10028，80S）。** 分步教程见 [docs/EMPIAR_10028_ZH.md](docs/EMPIAR_10028_ZH.md)（[English](docs/EMPIAR_10028.md)）。教程从已沉积的提取颗粒（360 × 360 px，1.34 Å/px）出发，沿用沉积数据中的颗粒筛选、半集划分与 CTF 参数。不输入任何角度、平移或三维参考；初始模型在 C1 下由白噪声构建。
 
-![图 4 — 39.8 kDa PKA（PDB 1ATP）上的 SO(3)/SO(2) 极坐标圆环 1D FFT 与两级 Flash-Decoding WMMA 打分基准](figures/v020/fig_polar_ring_scaling_and_kl.png)
-<p align="center"><sub><em>图 4 — 39.8 kDa PKA（PDB 1ATP, D=256, 2.51 Å）上的 SO(3)/SO(2) 极坐标圆环 1D FFT 与两级 Flash-Decoding WMMA 打分：较同等精度 hipBLASLt 笛卡尔 GEMM 渐近纯打分提速 26.3×，V=16,384 全模板库常驻显存仅 0.914 GB。</em></sub></p>
+| 项目 | 参考运行中的数值 |
+|---|---|
+| 硬件 / 软件 | RX 9070 XT 16 GB，Windows 原生 ROCm，Python 3.12，PyTorch `2.9.1+rocm7.13.0`，`triton-windows 3.9.0.post30`（教程命令按 Linux + Bash 编写） |
+| 磁盘 | 颗粒栈约 51 GiB，紧凑缓存约 17.6 GiB，输出约 5 GiB；建议在本地 SSD 预留约 90 GiB |
+| 颗粒 | 105,247 行 STAR 记录中的 93,396 个，列于 [`benchmarks/cryoem/empiar10028_example.tsv`](benchmarks/cryoem/empiar10028_example.tsv)（两个半集分别为 46,705 + 46,691） |
+| 峰值已分配显存 | 4.08 GiB |
+| 墙钟耗时 | 从启动到后处理结束共 2,873.5 s（47 分 53 秒），含运行中途约 139 s 的交接；不含下载、打包与 GPU 预检 |
+| 结果 | 经相位随机化校正的半图 FSC（0.143 阈值）3.119 Å；无掩膜 3.649 Å；自动锐化 B = −119.4 Å² |
 
-- **`v0.2.1` —— 零先验 `Ab-Initio` 从头建模、极坐标圆环 1D FFT（`26.3×`）与二维多卡并行算子：**
-  - **`--mode abinitio`：** 从高斯白噪声直接重构 80S 初始三维模型（`64³ → 128³` 频域动量 SGD，单张 RX 9070 XT 耗时 `19.26 min`，峰值显存 `0.44 GiB`），在 4,096 张 `EMPIAR-10028` 颗粒上中位姿态误差达 **`3.05°`**（**`89.1%–92.0% < 12°`**，直接落入多尺度 `Refine3D` 收敛盆地）。
-  - **`PolarRingScorer` 与对偶 Brick-CSR 模板构建（`polar_ring_fft.py`、`polar_template_builder.py`）：** 从商空间消去面内角 $\alpha \in SO(2)$，同时完整保留 `0..2L` 像散 CTF 能量谐波。在 8 个 `(N, V)` 规模点（`N ∈ {256, 1000} × V ∈ {256, 1024, 4096, 16384}`，$Q=3$，`PDB 1ATP`）上，纯打分渐近斜率达 **`52.3 ns / (颗粒 · 方向)`**（`14.68 GPose·ptcl/s`，$R^2 = 0.997$），较同等精度的 `hipBLASLt` 笛卡尔 `A=128 FP16`（`1,377.3 ns`）**渐近提速 `26.3×`**。$V = 16,384$ 时常驻谐波模板库仅占 **`0.914 GB`（`FP16`）**（未分块笛卡尔切片库需 `153.6–307.2 GB`），且与 M-step 对偶的 **Morton 微块 Brick-CSR 三维模板构建算子**（全生产核 `0` VGPR 溢出，`1.3–1.6 ms` 建索引）将 $16,384$ 视角三维模板总构建耗时从 `2.71 s` 压至 **`0.557 s`（`cubic`，纯核 `401 ms`）/ `0.329 s`（`linear`，纯核 `160 ms`）**。
-  - **`triton_cryoem.distributed`：** 原生二维（`颗粒 × 姿态`）多卡分片，并内置 `ActiveFourierSphere` 激活频率球紧凑传输与 `PeriodicSphereMStepReducer` 误差反馈周期规约器（*已通过 49 项多进程 `Gloo` 与单卡多流测试；多张物理显卡的加速比尚未在当前单卡主机上实测*；无 NVLink 混卡异构池架构蓝图见 [`docs/ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md`](docs/ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md)）。
+教程共六步：
 
-![图 5 — TritonCryoEM v0.2.0 冷冻电镜精修与膜蛋白处理流程示意图](figures/v020/fig_v020_refinement_workflow.png)
-<p align="center"><sub><em>图 5 — TritonCryoEM v0.2.0 核心流程：多尺度局部角度精修与单颗粒欠焦精修（CtfRefine）、膜蛋白去垢剂胶束背景抑制、32 GB 台式机常驻显存 FP64 流式重构及 RELION 4/5 即插即用桥接。</em></sub></p>
+1. 安装，并在四张合成颗粒上运行两项 CPU 测试（`tests/test_empiar10028_example.py`）。
+2. 仅下载 EMPIAR-10028 的 `Particles/`。
+3. 按记录的行顺序打包紧凑缓存（`benchmarks.cryoem.pack_empiar10028_example`）。
+4. 隔离输入（`--prepare`），并做 32 张颗粒的 GPU 预检（`--probe`）。
+5. 运行完整流程：`python -m benchmarks.cryoem.run_empiar10028_blind --cache "$CACHE" --out "$OUT" --phase1-q 9 --phase1-max-shell 16`。
+6. 确认未使用任何先验姿态或参考，再从 `results.json` 读取分辨率与耗时。
 
-- **`v0.2.0` —— 局部 `Refine3D`、`CtfRefine`、胶束背景抑制与 32 GB 台式机流式重构：** 在一台 `16 GB RX 9070 XT + 32 GB DDR4` 台式机上，`0.32°` 贝叶斯 `Top-K` 局部角度搜索 + 一维单颗粒欠焦精修在 `EMPIAR-10028` 上达到 **`3.125 Å`** 金标准 $\mathrm{FSC}_{0.143}$ （从施加 `12.0°` + `3.5 px` 扰动的姿态起步，经 `128³ → 192³ → 360³` 恢复至 **`3.260 Å` / `0.58°`**）。环状胶束扣除 + `~4.5 Å` 径向白化在 **NK1R–miniGs/q70**（`EMPIAR-10786`）上达到 **`3.712 Å`**；圆形掩膜 FP16 缓存（`45.5 → 16.5 GiB`）与显存常驻 FP64 累加（每轮省去 `~96 GiB` PCIe 往返）可直接接入 `RELION 4 / 5`（详见 [`docs/ROADMAP_ZH.md`](docs/ROADMAP_ZH.md)）。
+耗时与 FSC 末位数字取决于硬件、编译缓存与浮点归约顺序；上表应视为一次测量结果。
+
+**图 2（EMPIAR-10335，链霉亲和素）。** 教程见 [docs/EMPIAR_10335_ZH.md](docs/EMPIAR_10335_ZH.md)（[English](docs/EMPIAR_10335.md)）。教程从 11,402 张经 polishing 的颗粒（128 × 128 px，1.072 Å/px）出发，先用公开 STAR 中的原点把颗粒移回中心，随后添加合成位移。Phase 1–3 只拟合扰动后的图像；跳过 Stage 0，因此这项实验测量的是已校准颗粒受已知扰动后的恢复能力。
+
+| 项目 | 参考运行中的数值 |
+|---|---|
+| 硬件 / 软件 | RX 9070 XT 16 GB（`gfx1201`，Phase 2 WMMA 算子要求该架构），Windows 原生 ROCm，PyTorch `2.9.1+rocm7.13.0`，`triton-windows 3.9.0.post30`；Linux 耗时未测 |
+| 磁盘 | 下载约 753 MB；预留 8 GiB |
+| 合成位移 | NumPy `default_rng(103350404)`；先生成全部半径 $r \sim U(3.5, 4.5)$ px，再生成全部方向 $\theta \sim U(-\pi, \pi)$；$(dy, dx) = (r\sin\theta, r\cos\theta)$；平均 3.999 px，RMS 4.009 px |
+| 计算耗时 | Phase 1 108.5 s，Phase 2 242.9 s，Phase 3 97.2 s（≈ 7 分 29 秒）；不含下载、准备、后处理与模型核验 |
+| 结果 | 校正半图 FSC₀.₁₄₃ 2.639 Å（原生 128³）、2.649 Å（192³ 裁剪至 128³）；对 6J6K 的地图—模型 FSC₀.₅ 2.930 Å |
+
+一次跑完的命令为 `python -m benchmarks.cryoem.repro10335 --data "$WORK" --download`（prepare → p1 → p2 → p3 → post）；教程还说明了如何逐阶段运行与断点恢复。
+
+---
+
+## 流程术语
+
+驱动程序使用自有的阶段名称。下表给出与之最接近的 RELION 作业；准确定义见[算子文档 §1.1–1.2](docs/V023_ACTIVE_OPERATORS_ZH.md)。
+
+| TritonCryoEM 阶段 | 作用 | 最接近的 RELION 作业 |
+|---|---|---|
+| Stage 0 | 按半集进行无参考 2D 分类，并对单颗粒居中 | `Class2D` |
+| Phase 1 | 由白噪声生成低分辨率初始模型，两个半集共用 | `InitialModel`（三维初始模型） |
+| Phase 2 | 两个半集独立的全局角度搜索（Polar-Ring 打分器） | `Refine3D` 早期全局迭代 |
+| Phase 3 | 局部角度精修 `128³ → 192³ → 360³` 与单颗粒一维欠焦精修 | `Refine3D` 局部迭代 + `CtfRefine` |
+| PostProcess | 软掩膜、相位随机化校正 FSC、B 因子锐化 | `PostProcess` |
+
+---
+
+## 局限性
+
+- **未居中原始小蛋白数据上的 Stage 0 尚未解决。** 图 2 的 52 kDa 结果从用沉积原点重新居中的颗粒出发，叠加合成位移，且跳过了 Stage 0。在原始低信噪比 ~50 kDa 颗粒栈上，Stage 0 可能锁定到较大偏移，或在后期轮次丢失类别。候选预处理方案见下文 `v0.2.3` 部分，目前仍为实验性模块（`triton_cryoem/legacy/`）。
+- **多卡加速比尚未实测。** 二维分片代码已通过 49 项 `Gloo` 与 GPU 测试，但所有计时均在单卡主机上完成。
+- **尚未与 RELION 5 直接对比。** 下文算子加速比的对照对象是分块 PyTorch + `torch-projectors` 以及我们自行实现的 `hipBLASLt` 版本，而非编译版 RELION 5 HIP/CUDA。
+- **图 2 流程的 Phase 2 依赖特定架构。** 其 WMMA 算子要求 `gfx1201`（RDNA 4）；其他显卡目前无法端到端运行该教程。
+- **地图—模型验证仅为刚体嵌合。** 沉积模型在校正手性后嵌合，不移动原子（地图—模型 FSC₀.₅：80S 为 3.692 Å，链霉亲和素为 2.930 Å）。
+- **单次运行。** 每个墙钟数据均来自一台机器上的一次运行；运行间波动尚未评估。
+
+---
+
+## 版本说明
+
+完整版本历史见 [docs/ROADMAP_ZH.md](docs/ROADMAP_ZH.md)。
+
+### `v0.2.3` —— 因式化 Stage 0–Phase 3 算子体系
+
+- **零先验 80S 盲重构（EMPIAR-10028，93,396 颗粒，C1，图 1）。** 从白噪声与未对齐的紧凑频谱出发（`prior_pose = False`, `prior_translation = False`, `external_reference = False`），在单张 RX 9070 XT（16 GB，`PyTorch 2.9.1+rocm7.13.0`）上依次执行 Stage 0 → Phase 1 → Phase 2 → Phase 3（`128³ → 192³ → 360³`）→ 1D `CtfRefine` → PostProcess，共耗时 2,873.5 s（47 分 53 秒），峰值已分配显存 4.08 GiB，分辨率 3.119 Å（$\mathrm{FSC}_{\mathrm{true},0.143}$；无掩膜 3.649 Å；$B = -119.4\text{ Å}^2$）。与沉积模型 `3J79 + 3J7A`（193,380 个重原子，均未移动）刚体嵌合后，地图—模型 FSC₀.₅ 为 3.692 Å（CC<sub>mask</sub> = 0.6625），774 个芳香族残基的局部 CC 中位数为 0.768。Stage 0（`2D Class`）耗时 1,301.5 s（占墙钟 45.3%），是下一版本的主要提速对象。
+- **叠加 4 px 合成平移的小蛋白（EMPIAR-10335，52 kDa 链霉亲和素，11,402 颗粒，D2，图 2）。** 在用沉积原点重新居中、再沿随机方向平移 3.5–4.5 px 的沉积颗粒栈上（拟合不使用平移值），Phase 1（108.5 s）→ Phase 2（242.9 s）→ Phase 3（97.2 s）共耗时 448.7 s（7 分 29 秒）。分辨率在原生 `128³` 下为 2.64 Å（128 次重复稳健 $\mathrm{FSC}_{\mathrm{true},0.143}$；单掩膜 2.59 Å，MC95 2.585–2.641 Å），在 `1.5×` `192³ → 128³` 下为 2.65 Å（MC95 2.647–2.651 Å）。与 PDB `6J6K` 刚体嵌合得 `CC_mask = 0.807`，全部 56 个芳香族残基的局部 CC 中位数为 0.847（环均 9.95σ）；地图—模型 FSC₀.₅ 为 2.930 Å。
+- **小蛋白的 Stage 0（未解决）。** 我们设计了一套三段式跨蛋白预处理方案：盲 2D 筛选 → 采用 25 点局部 + 24 点全局混合求积的 `C1` 噪声初始化初步三维重构 → 对全栈做固定投影回搜，并使用整数探测器坐标以消除 `D=96` 单精度网格漂移。相关模块在多于一种蛋白上验证之前，保留在 `triton_cryoem/legacy/` 中。
+- **文档。** [当前活跃算子数学实现](docs/V023_ACTIVE_OPERATORS_ZH.md)介绍八组运算的公式、代码入口与基准结果；另见[符号对照表](docs/V023_OPERATOR_NOTATION.md)。
+
+### `v0.2.1` —— 零先验 `Ab-Initio`、Polar-Ring 1D FFT 与二维多卡算子
+
+![图 3 — TritonCryoEM v0.2.1 零先验 80S 核糖体从头建模与原生二维多卡分片](figures/v020/fig_v021_abinitio_and_multigpu.png)
+<p align="center"><sub><em>图 3 — TritonCryoEM v0.2.1：单张 RX 9070 XT 上从白噪声出发的零先验 80S 核糖体从头建模（4,096 颗粒，中位姿态误差 3.05°，峰值显存 0.44 GiB）及二维（颗粒 × 姿态）多卡分片。</em></sub></p>
+
+![图 4 — 39.8 kDa PKA（PDB 1ATP）上的 SO(3)/SO(2) 极坐标圆环 1D FFT 与 Flash-Decoding WMMA 打分器](figures/v020/fig_polar_ring_scaling_and_kl.png)
+<p align="center"><sub><em>图 4 — 39.8 kDa PKA（PDB 1ATP，D=256，2.51 Å）上的 SO(3)/SO(2) 极坐标圆环 1D FFT 与两级 Flash-Decoding WMMA 打分器：渐近纯打分耗时比我们自行实现的同等精度 hipBLASLt 笛卡尔 GEMM 低 26.3×；V=16,384 时常驻模板库 0.914 GB。</em></sub></p>
+
+- **`--mode abinitio`：** 由白噪声构建 80S 初始三维模型（`64³ → 128³` 傅里叶 SGD，RX 9070 XT 上 19.26 min，显存 0.44 GiB），在 4,096 张 EMPIAR-10028 颗粒上中位姿态误差 3.05°（89.1%–92.0% 小于 12°）。
+- **`PolarRingScorer` 与对偶 Brick-CSR 构建器（`polar_ring_fft.py`、`polar_template_builder.py`）：** 消去面内角 $\alpha \in SO(2)$，同时完整保留 `0..2L` 像散 CTF 谐波。在 8 个 `(N, V)` 规模点（`N ∈ {256, 1000} × V ∈ {256, 1024, 4096, 16384}`，$Q=3$，PDB 1ATP）上，纯打分耗时为 52.3 ns /（颗粒 · 方向）（14.68 GPose·ptcl/s，$R^2 = 0.997$）。基线为我们自行实现的同等精度 `hipBLASLt` 笛卡尔版本（`A=128 FP16`，1,377.3 ns），渐近慢 26.3×。$V = 16,384$ 时常驻模板库占 0.914 GB（FP16），未分块笛卡尔切片库则需 153.6–307.2 GB。伴随的对偶 Brick-CSR 构建器（无 VGPR 溢出）构建全部 16,384 个视角耗时 0.557 s（`cubic`，核心 401 ms）或 0.329 s（`linear`，核心 160 ms），此前为 2.71 s。
+- **`triton_cryoem.distributed`：** 二维（`颗粒 × 姿态`）分片，以及 `ActiveFourierSphere` 与 `PeriodicSphereMStepReducer`。已通过 49 项 `Gloo` 与 GPU 测试；多卡加速比尚未在我们的单卡主机上实测。异构 GPU 池设计见 [`docs/ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md`](docs/ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md)。
+
+### `v0.2.0` —— 局部 `Refine3D`、`CtfRefine`、胶束抑制与 32 GB 流式处理
+
+![图 5 — TritonCryoEM v0.2.0 冷冻电镜精修与膜蛋白处理流程](figures/v020/fig_v020_refinement_workflow.png)
+<p align="center"><sub><em>图 5 — TritonCryoEM v0.2.0 流程：多尺度局部 Refine3D 与单颗粒 CtfRefine、膜蛋白去垢剂胶束抑制、32 GB 内存台式机上的显存常驻 FP64 流式处理，以及 RELION 4/5 集成。</em></sub></p>
+
+- 在 `16 GB RX 9070 XT + 32 GB DDR4` 台式机上，`0.32°` 贝叶斯 `Top-K` 加权局部搜索加一维欠焦精修，从沉积共识姿态出发在 EMPIAR-10028 上达到 3.125 Å 半图 $\mathrm{FSC}_{0.143}$；从施加 12.0° 与 3.5 px 扰动的姿态出发达到 3.260 Å（中位姿态偏差 0.58°，`128³ → 192³ → 360³`）。
+- 环状胶束扣除加 ~4.5 Å 白化在 NK1R–miniGs/q70（EMPIAR-10786）上达到 3.712 Å。
+- 圆形 FP16 缓存（45.5 → 16.5 GiB）与显存常驻 FP64 累加（每轮省去约 96 GiB PCIe 传输）可直接接入 RELION 4/5。
 
 ---
 
 <!-- BEGIN_V020_TRIAD -->
 
-## 真实电镜数据集验证（80S 核糖体与 GPCR 膜蛋白）
+## 真实电镜数据集验证（80S 核糖体、52 kDa 链霉亲和素与 A 类 GPCR）
 
 ![图 6 — EMPIAR-10028 80S 核糖体共识姿态局部精修（3.125 Å）与 12° 扰动姿态恢复（3.260 Å）](figures/v020/fig_v020_ribosome_10028_closed_loop.png)
-<p align="center"><sub><em>图 6 — EMPIAR-10028 80S 核糖体：从公开共识姿态出发的局部精修（3.125 Å）与施加 12.0° / 3.5 px 扰动后的 6 阶段多尺度姿态恢复（3.260 Å）。</em></sub></p>
+<p align="center"><sub><em>图 6 — EMPIAR-10028 80S 核糖体：从沉积共识姿态出发的局部 Refine3D（3.125 Å），以及从施加 12.0° / 3.5 px 扰动的共识姿态出发的 6 阶段恢复（3.260 Å）。</em></sub></p>
 
-![图 7 — EMPIAR-10786 A 类 GPCR 膜蛋白复合物三维重构（3.712 Å）与胶束背景抑制消融](figures/v020/fig_v020_gpcr_10786_membrane.png)
-<p align="center"><sub><em>图 7 — EMPIAR-10786 A 类 GPCR 膜蛋白复合物三维重构（3.712 Å）与胶束背景抑制消融。</em></sub></p>
+![图 7 — EMPIAR-10786 A 类 GPCR 膜蛋白复合物三维重构（3.712 Å）与胶束抑制](figures/v020/fig_v020_gpcr_10786_membrane.png)
+<p align="center"><sub><em>图 7 — EMPIAR-10786 A 类 GPCR 膜蛋白复合物三维重构（3.712 Å）与胶束抑制。</em></sub></p>
 
-下表分辨率均按金标准双半图高分辨率相位随机化校正（Chen et al., 2013 / RELION `PostProcess` 标准，$\mathrm{FSC}_{\mathrm{true},0.143}$）测定：
+下表分辨率均为金标准双半图 $\mathrm{FSC}_{0.143}$，并经高分辨率相位随机化掩膜校正（Chen et al., 2013；RELION `PostProcess` 约定）：
 
-| 数据集 | 生物样品 | 对称性 | 颗粒数 | 金标准 $\mathrm{FSC}_{0.143}$ | 初始姿态起点与精修协议 |
+| 数据集 | 生物样品 | 对称性 | 颗粒数 | 半图 $\mathrm{FSC}_{0.143}$ | 初始姿态与流程 |
 |---|---|---|---:|---:|---|
-| **EMPIAR-10028** | 恶性疟原虫 80S 核糖体（3.2 MDa） | `C1` | 93,396 | **3.125 Å** | 公开共识姿态起步 → 局部精修（0.32° 贝叶斯加权 + 单颗粒欠焦精修） |
-| **EMPIAR-10028** | 恶性疟原虫 80S 核糖体（3.2 MDa） | `C1` | 93,396 | **3.260 Å** | 共识姿态施加 12.0° / 3.5 px 扰动 → 6 阶段多尺度精修恢复 |
-| **EMPIAR-10786** | A 类 GPCR NK1R–miniGs/q70（~135 kDa，LMNG/GDN/CHS 胶束） | `C1` | 24,000 | **3.712 Å** | 公开姿态 → 320³ 原生网格三维重构 |
+| **EMPIAR-10028（`v0.2.3`）** | 恶性疟原虫 80S 核糖体（3.2 MDa） | `C1` | 93,396 | **3.12 Å**（`3.119 Å`） | 零先验白噪声 + 未对齐频谱 → 完整流程（47 分 53 秒，1× RX 9070 XT）；`3J79+3J7A` 刚体嵌合，地图—模型 FSC₀.₅ 3.69 Å |
+| **EMPIAR-10335（`v0.2.3`）** | 链霉亲和素四聚体（52 kDa） | `D2` | 11,402 | **2.64 Å / 2.65 Å** | 用沉积原点重新居中的沉积颗粒栈 + 3.5–4.5 px 合成位移 → P1（`Q49` + 自动 `D2`）→ P2（`S²`）→ P3（`1.5×`）；7 分 29 秒；`6J6K` 刚体嵌合 `CC_mask = 0.807`，地图—模型 FSC₀.₅ 2.93 Å |
+| **EMPIAR-10028（`v0.2.0`）** | 恶性疟原虫 80S 核糖体（3.2 MDa） | `C1` | 93,396 | **3.125 Å** | 沉积共识姿态 → 局部 Refine3D（0.32° + CtfRefine） |
+| **EMPIAR-10028（`v0.2.0`）** | 恶性疟原虫 80S 核糖体（3.2 MDa） | `C1` | 93,396 | **3.260 Å** | 共识姿态 + 12.0° / 3.5 px 扰动 → 6 阶段 Refine3D |
+| **EMPIAR-10786（`v0.2.0`）** | A 类 GPCR NK1R–miniGs/q70（~135 kDa，LMNG/GDN/CHS 胶束） | `C1` | 24,000 | **3.712 Å** | 沉积姿态 → 原生 320³ 三维重构 |
 
-- **起点条件明确区分：** Part A 从 `EMPIAR-10028` 公开共识姿态出发执行局部角度与单颗粒欠焦精修达 **`3.125 Å`**（1.5× `540³` 超采样重构为 `3.139 Å`）；Part B 在公开共识姿态上施加 **`12.00°` 角度扰动与 `3.5 px` 平移扰动**，两个独立半集经 6 阶段多尺度精修（`128³ → 192³ → 360³`，Top-8 贝叶斯姿态加权）恢复至 **`0.58°` 中位角度偏差**与 **`3.260 Å`** 分辨率；完全不依赖任何参考图或姿态先验的白噪声从头初模重构由 `v0.2.1` `--mode abinitio` 独立验证（4,096 颗粒中位姿态误差 `3.05°`）。
+> [!NOTE]
+> **80S 数值为何不同。** 上表各行与下文图 8 是同一数据集上的不同实验。3.12 Å 为零先验运行（`v0.2.3`）。3.125 Å 为从沉积姿态出发、在 `1.0×` 下的局部精修（`v0.2.0`），3.139 Å 为同一精修在 `1.5×`（`540³`）下的重构；沉积的密度图与验证报告使用 3.139 Å 密度图。3.35 Å（图 8；自动掩膜和相位随机化校正后半图 FSC₀.₁₄₃ 为 3.351 Å）来自固定沉积共识姿态和位移的单遍反投影，未迭代精修姿态或 CTF。图 8 使用 93,650 个颗粒；后续运行使用的紧凑缓存保留 93,396 个（46,705 + 46,691）。两版数据准备程序都会跳过下载失败的栈、越界切片，以及含非有限值或像素绝对值达到 10⁴ 的颗粒，但缺少两次运行可逐栈对照的记录，无法确定这 254 个颗粒差异的来源。
 
-### E + M GPU 耗时与端到端总耗时（Wall-Clock）
+- **`v0.2.3` 零先验 80S 耗时拆解（47 分 53 秒，峰值显存 4.08 GiB，1× RX 9070 XT）：** Stage 0（`2D Class`，半集 1 + 半集 2）1,301.5 s（45.3%）→ Phase 1（`C1` 白噪声，`D=128`）277.6 s（9.7%）→ Phase 2（全局 Polar-Ring E+M）448.8 s（15.6%）→ Phase 3（`local_1..6`，`128³ → 192³ → 360³`）627.3 s（21.8%）→ 终轮精修 + 1D `CtfRefine` + PostProcess 218.2 s（7.6%）；合计 2,873.5 s。
+- **`v0.2.3` EMPIAR-10335 消融（4 px 合成平移，P1+P2+P3 共 7 分 29 秒，1× RX 9070 XT）：** 因式化 Q49 条件 E-step 与自动 `D2` 基本域切换使 Phase 1 由 330.9 s → 181.2 s → 108.5 s（1.96 GiB）。软 $S_{\mathrm{mean}}$ 先验、`S²` 基本域、四象限/实 FFT 打分与四峰共享使 Phase 2 由 565.9 s 降至 242.9 s（稳健 2.70 Å）。Phase 3 耗时 97.2 s（1.13 GiB），达到 2.64 Å（原生 `128³`）与 2.65 Å（`1.5×`），与已知中心、无平移的对照组相同（P2 56.8 s，P3 102.4 s）。完整诊断记录见 [`docs/V023_ACTIVE_OPERATORS_ZH.md`](docs/V023_ACTIVE_OPERATORS_ZH.md)。
+- **`v0.2.0` 起始条件：** Part A 从沉积的 EMPIAR-10028 共识姿态出发做局部精修（3.125 Å；$1.5\times$ `540³` 下 3.139 Å）。Part B 先施加 12.00° 与 3.5 px 姿态噪声，再经 6 个独立半集阶段（`128³ → 192³ → 360³`）恢复到 0.58° 中位偏差（3.260 Å）。
+
+### E + M GPU 耗时与端到端总耗时
 
 | 实测任务 | E-step GPU | M-step GPU | E + M GPU 合计 | 端到端总耗时 | 数据读取路径 |
 |---|---:|---:|---:|---:|---|
-| EMPIAR-10028 Part A：共识姿态局部精修 + 单颗粒欠焦精修（单轮） | 90.632 s | 20.525 s | **111.157 s** | **147.285 s** | 本地 SSD 紧凑缓存（双半集合计） |
-| EMPIAR-10028 Part B：共识姿态 12° 扰动后 6 阶段精修恢复 | 1,391.621 s | 320.752 s | **1,712.373 s** | **2,267.312 s** | 本地 SSD 紧凑缓存（6 阶段工作循环合计） |
-| EMPIAR-10786 GPCR：流式三维重构 | 0.000 s | 8.839 s | **8.839 s** | **570.231 s** | EBI 远端 HTTP 流式拉取（零原始栈落盘） |
+| EMPIAR-10028 Part A：共识姿态局部 Refine3D + CtfRefine（单轮） | 90.632 s | 20.525 s | **111.157 s** | **147.285 s** | 本地 SSD 紧凑缓存（双半集） |
+| EMPIAR-10028 Part B：12° 扰动后 6 阶段 Refine3D 恢复 | 1,391.621 s | 320.752 s | **1,712.373 s** | **2,267.312 s** | 本地 SSD 紧凑缓存（6 阶段） |
+| EMPIAR-10786 GPCR：流式三维重构 | 0.000 s | 8.839 s | **8.839 s** | **570.231 s** | EBI 远端 HTTP Range 流式读取（无本地颗粒栈） |
 
-| 80S 12° 扰动恢复阶段 | E-step GPU | M-step GPU | E + M GPU | 读盘与 H2D | 阶段循环总耗时 |
+| 80S 12° 扰动 Refine3D 阶段 | E-step GPU | M-step GPU | E + M GPU | 读盘与 H2D | 阶段循环总耗时 |
 |---|---:|---:|---:|---:|---:|
 | S1 (`D=128`) | 15.958 s | 7.500 s | 23.458 s | 3.119 s | 30.244 s |
 | S2 (`D=192`) | 25.244 s | 13.723 s | 38.967 s | 4.368 s | 46.243 s |
@@ -78,68 +176,86 @@
 | S5 (`D=360`) | 365.801 s | 73.756 s | 439.557 s | 32.651 s | 579.630 s |
 | S6 (`D=360`) | 374.458 s | 69.395 s | 443.853 s | 37.599 s | 589.384 s |
 
-*计时说明：核糖体全集 6 阶段累计（含初始种子重构）E+M GPU 耗时 **1,715.321 s**，工作循环总耗时 **2,275.868 s**（外层子进程隔离与阶段间 FSC 另见实验 JSON）。GPCR 主图按公开姿态远端 HTTP 流式重构（GPU 反投影 `8.839 s`，含跨洋网络下载与 CPU 2D FFT 总耗时 `570.231 s`；另含 `2,048` 颗粒三组大角度扰动除胶束消融 `20.267 s`）。*
+*计时说明：含初始种子反投影在内，核糖体 6 个阶段 GPU 合计 **1,715.321 s**（循环墙钟 **2,275.868 s**）。GPCR 从 EBI 按字节范围流式读取（总耗时 `570.231 s` 中 GPU 占 `8.839 s`）。* *（2,048 颗粒三组胶束消融耗时 `20.267 s`。）*
 
 <!-- END_V020_TRIAD -->
 
-### 三维密度图公开归档与官方 wwPDB OneDep 质检报告（[`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511)）
+### 三维密度图公开归档与 wwPDB OneDep 质检报告（[`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511)）
 
-锐化密度图、未滤波金标准双半图、掩膜、`Coot 1.3.3` 蛋白局部弛豫坐标（rRNA 与离子固定 `0.000 Å` 位移，蛋白链中位位移 `0.19 Å`）及 **wwPDB OneDep 官方质检 PDF 报告**（`3J79` 60S + `3J7A` 40S）已公开归档于 [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511)（[首版快照 `25140512`](https://zenodo.org/records/25140512)）：
+![图 8 — 全集 93,650 颗粒 EMPIAR-10028 80S 核糖体密度图、原子模型嵌合与 Guinier 锐化](figures/fig4_full94k_80S_atomic_fit_and_guinier.png)
+<p align="center"><sub><em>图 8 — 全集 93,650 颗粒、固定沉积姿态的 80S 核糖体单遍重构（3.35 Å；21.62 s = 单独测量的 M = 64 E 步 0.85 s 与 M 步 20.77 s 之和；仅为 GPU 计时，并非墙钟时间）、rRNA / 侧链密度嵌合与自动 Guinier 锐化。</em></sub></p>
 
-| 密度图与原子坐标组合 | 完整 80S `Phenix 2.2.1 CC_mask` | 60S / 40S 拉氏图异常率 | `Cβ` 几何偏差（60S+40S） | 固定 rRNA 接触面碰撞分说明 |
+密度图、半图、掩膜、`Coot 1.3.3` 蛋白局部弛豫坐标（rRNA 与离子未移动；蛋白中位位移 0.19 Å）及 wwPDB OneDep 验证 PDF（`3J79` 60S + `3J7A` 40S）归档于 [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511)（[首版 `25140512`](https://zenodo.org/records/25140512)）：
+
+| 密度图与原子坐标组合 | 完整 80S `Phenix 2.2.1 CC_mask` | 60S / 40S 拉氏图异常率 | `Cβ` 偏差（`60S+40S`） | 说明 |
 |---|---:|---:|---:|---|
-| 官方沉积 `3J79 + 3J7A` 对 `EMD-2660`（`3.20 Å`） | `0.6602` | `2.42% / 4.16%` | `92` | 文献公开基线 |
-| 官方沉积 `3J79 + 3J7A` 对 **RX 9070 XT 重构图**（`3.139 Å`，零原子移动） | **`0.7051`** | `2.42% / 4.16%` | `92` | 纯密度图质量提升 |
-| `Coot 1.3.3` 蛋白局部弛豫 `3J79 + 3J7A` 对 **RX 9070 XT 重构图** | **`0.7127`** | **`1.96% / 3.39%`** | **`12`** | `+0.71 / +1.04`（约处 PDB 50%–68% 分位） |
+| 沉积 `3J79 + 3J7A` 对 `EMD-2660`（`3.20 Å`） | `0.6602` | `2.42% / 4.16%` | `92` | 已发表基线 |
+| 沉积 `3J79 + 3J7A` 对 **RX 9070 XT 密度图**（`3.139 Å`，未移动原子） | **`0.7051`** | `2.42% / 4.16%` | `92` | 模型相同、密度图不同：CC 变化仅来自密度图 |
+| `Coot 1.3.3` 蛋白局部弛豫 `3J79 + 3J7A` 对 **RX 9070 XT 密度图** | **`0.7127`** | **`1.96% / 3.39%`** | **`12`** | 固定 rRNA 时的 Clashscore：`+0.71 / +1.04`（约 PDB 第 50–68 百分位） |
 
 ---
 
-## 🔌 免改流程接入 `RELION 4 / 5`（`triton-cryoem-relion` 即插即用）
+## RELION 3.1 / 4 / 5 集成（`triton-cryoem-relion`）
 
-[![RELION External 作业直连](https://img.shields.io/badge/RELION_GUI-External_%E6%A0%87%E7%AD%BE%E9%A1%B5%E7%9B%B4%E8%BF%9E-004B87?style=for-the-badge)](triton_cryoem/relion_bridge.py)
-[![接管 Refine3D 外部重构](https://img.shields.io/badge/Refine3D_%2F_Class3D-EXTERNAL__RECONSTRUCT_%E9%92%A9%E5%AD%90-2A7B76?style=for-the-badge)](triton_cryoem/relion_bridge.py)
-[![支持 N 卡与 A 卡](https://img.shields.io/badge/%E6%98%BE%E5%8D%A1%E6%94%AF%E6%8C%81-NVIDIA_CUDA_%7C_AMD_ROCm-C78A49?style=for-the-badge)](triton_cryoem/relion_bridge.py)
+[![RELION External 作业](https://img.shields.io/badge/RELION_GUI-External_Job_Tab-004B87?style=for-the-badge)](triton_cryoem/relion_bridge.py)
+[![External Reconstruct 钩子](https://img.shields.io/badge/Refine3D_%2F_Class3D-EXTERNAL__RECONSTRUCT_Hook-2A7B76?style=for-the-badge)](triton_cryoem/relion_bridge.py)
+[![支持 AMD 与 NVIDIA](https://img.shields.io/badge/Hardware-NVIDIA_CUDA_%7C_AMD_ROCm-C78A49?style=for-the-badge)](triton_cryoem/relion_bridge.py)
 
 > [!IMPORTANT]
-> **已在用 RELION 处理项目？** 上游挑颗粒、CTF 估计与 `.star` 工程目录均无需任何改动。
-> 执行 `pip install -e .` 安装后，`triton-cryoem-relion` 可直接读写 RELION 3.1 / 4 / 5 欧拉角、像素或埃平移原点及多光学组，并在 **AMD ROCm** 或 **NVIDIA CUDA** 上输出标准 `RELION_OUTPUT_NODES.star` 与任务完成标记：
+> **已在使用 RELION？** 现有的挑颗粒、CTF 估计结果与 `.star` 目录均保持不变。
+> 安装（`pip install -e .`）后，`triton-cryoem-relion` 可读取 RELION 3.1 / 4 / 5 的欧拉角、像素或埃单位平移原点及光学组，并在 AMD ROCm 或 NVIDIA CUDA 上写出 `RELION_OUTPUT_NODES.star` 与作业结束标记。
+
+模式 A–C 可作为 RELION **External** 作业运行（GUI：*External* 标签页，可执行程序填 `triton-cryoem-relion`，下列选项作为参数），也可从命令行运行：
 
 ```bash
-# 模式 A —— 零先验 Ab-Initio 从 particles.star 直接生成初始三维模型与姿态分配
+# 模式 A —— 由 particles.star 生成零先验三维初始模型并分配姿态
 triton-cryoem-relion --in_parts Select/job001/particles.star \
   --o External/job002_abinitio/ --mode abinitio --sym C1 --devices auto
 
-# 模式 B —— 快速三维重构（单卡或通过 --devices 启用单机多卡工作站）
+# 模式 B —— 基于已有姿态的三维重构（通过 --devices 使用一张或多张 GPU）
 triton-cryoem-relion --in_parts Select/job001/particles.star \
   --o External/job003_rec/ --mode reconstruct --sym C1 --devices auto \
   --batch_size 64 --oversample 1.5
 
-# 模式 C —— 局部 Refine3D（0.32° 贝叶斯姿态加权）+ 单颗粒一维欠焦精修 CtfRefine
+# 模式 C —— 局部 Refine3D（0.32° 贝叶斯姿态加权）+ 单颗粒一维 CtfRefine
 triton-cryoem-relion --in_parts Select/job001/particles.star \
   --in_3dref External/job002_abinitio/run_class001.mrc --o External/job004_refine/ \
   --mode refine --sym C1 --iterations 1 --defocus_polish 1 --devices auto
-
-# 模式 D —— 透明接管原生 RELION Refine3D / Class3D 三维反投影（--external_reconstruct）
-export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion)"
 ```
+
+模式 A 默认 `--iterations 30`，初模盒宽取 min(32, 原始盒宽)，批量大小 64，全局候选方向 1,024 个。尚无完整数据集的实测记录；`v0.2.1` 在 4,096 张 EMPIAR-10028 颗粒上的专用实验耗时 19.26 min、显存 0.436 GiB，但配置不同。全部选项见 `triton-cryoem-relion --help`。
+
+**模式 D —— 替换 RELION `Refine3D` / `Class3D` 内部的重构步骤。** 设置 `--external_reconstruct` 后，RELION 会在每次半图重构时调用外部程序：
+
+```bash
+# 1. 在启动 RELION GUI 或 relion_refine 之前，将 RELION 指向桥接程序
+export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion)"
+# 2. 在 Refine3D / Class3D 作业的 Running → "Additional arguments" 中加入 "--external_reconstruct"
+#    （或将其追加到 relion_refine 命令行）
+```
+
+随后 RELION 调用 `triton-cryoem-relion <run_itXXX_halfY_classZZZ_external_reconstruct.star>` 并读回重构的密度图；角度搜索仍由 RELION 完成。
 
 ---
 
 ## 核心 GPU 算子架构
 
-![图 8 — 传统四维切片广播与原子写排队 vs. TritonCryoEM 紧凑切片复用分块打分与无锁 CSR 反投影](figures/fig_workflow_comparison.png)
-<p align="center"><sub><em>图 8 — 核心算子架构对比：传统未融合四维广播切片张量 [N, M, D, D//2+1] 与低频原点 atomicAdd 锁排队 vs. TritonCryoEM 紧凑切片复用 + 分块 E-step 打分与无锁平面到体素块 CSR Gather M-step。</em></sub></p>
+![图 9 — 系统架构与 D=192 80S 核糖体验证](figures/fig1_overview_and_80S_ribosome.png)
+<p align="center"><sub><em>图 9 — 跨厂商 Triton 算子管线与 D=192 EMPIAR-10028 80S 核糖体半图重构。</em></sub></p>
 
-未融合的 PyTorch 电镜脚本（`PyTorch` + `C++/CUDA` 投影器）在 E-step 中会分配 `[N, M, D, D//2+1]` 四维切片缓冲（$D=320, N=1,024, M=64$ 时占 `25.16 GiB`），并在 M-step Scatter 反投影时因所有中心切片穿过 DC 原点（`k = 0`）而在 `atomicAdd` 上排队阻塞。
+![图 10 — 传统四维切片广播与原子写 vs. TritonCryoEM 紧凑共享切片与无锁 CSR Gather](figures/fig_workflow_comparison.png)
+<p align="center"><sub><em>图 10 — 算子对比：未融合的 [N, M, D, D//2+1] 四维切片广播与 DC 中心 atomicAdd 串行化 vs. TritonCryoEM 紧凑掩膜切片打包 + 分块 E-step 与无锁平面到体素块 CSR Gather M-step。</em></sub></p>
 
-- **紧凑切片复用 + 分块 E-step 打分（`triton_estep_pose_search_v2`）：** `v2` 完全跳过 `[N, M, D, H]` 四维张量分配，逐颗粒一次性打包预乘平移与像散 CTF 的特征 `[N, 3, K]`，逐候选姿态抽取一次共享切片 `[M, 2, K]`（存储量 $O(NK + MK)$），再在片上缓存按分块收缩 `[N, M]` 残差（`_estep_scores_v2`；无缓冲全寄存器核 `_estep_scores_fused_v2` 保留作消融对照，`triton_estep_local_cone` 则在寄存器内直接计算逐颗粒局部锥）。$D=320$ 时工作显存从 **`25.16 GiB` 降至 `486 MiB`（`-98.1%`）**，在同款 Tesla T4 上较分块 PyTorch + `torch-projectors` 提速 **`34.8×–40.1×`** *（与原生编译版 `RELION 5` HIP/CUDA 的同卡头对头计时计划在下一步补测）*。
-- **无锁 CSR Gather M-step（`triton_mstep_backproject_v2`）与离散伴随检验：** 通过平面到 $4^3$ 体素块的 CSR 索引表，每个 64 线程工作组在寄存器内独占累加所属体素块而无需内部原子锁（在 RX 9070 XT 上较原子写提速 **`10.1×–10.5×`**；在 Tesla T4 的 $D=192\dots 320$ 上较 CUDA C++ `torch-projectors` 提速 **`2.43×–3.30×`**），且在全部 8 款测试显卡上实内积 FP32 伴随误差均小于 $10^{-7}$ （未启用的二维平移与 $4^3$ 三次插值分支由 `tl.constexpr` 在编译期自动剪枝）。
+未融合的 PyTorch 电镜循环（`PyTorch` + `C++/CUDA` 投影器）在 E-step 中分配 `[N, M, D, D//2+1]` 四维切片缓冲（$D=320, N=1,024, M=64$ 时为 25.16 GiB），并在 M-step Scatter 时于 DC 原点（`k = 0`）的 `atomicAdd` 写入上串行化。
+
+- **紧凑切片 + 分块 E-step（`triton_estep_pose_search_v2`）。** `v2` 从不分配 `[N, M, D, H]`。它对每个颗粒一次性打包经平移与 CTF 加权的颗粒特征 `[N, 3, K]`，对每个姿态一次性抽取共享候选切片 `[M, 2, K]`（存储量 $O(NK + MK)$），并在片上收缩 `[N, M]` 残差分块（`_estep_scores_v2`；无缓冲的 `_estep_scores_fused_v2` 保留作消融对照，`triton_estep_local_cone` 在寄存器内为每个颗粒的局部锥打分）。$D=320$ 时工作显存由 25.16 GiB 降至 486 MiB（−98.1%）。在 Tesla T4 上比同卡分块 PyTorch + `torch-projectors` 快 34.8×–40.1×；与编译版 RELION 5 HIP/CUDA 的对比尚未进行。
+- **无锁 CSR Gather M-step（`triton_mstep_backproject_v2`）与离散伴随性。** 借助平面到体素块（$4^3$）的 CSR 索引表，每个 64 线程工作组在寄存器内累加其所属体素块，内部无需原子操作。对 $D=192\dots 320$，在 RX 9070 XT 上比原子写 Scatter 快 10.1×–10.5×，在 Tesla T4 上比 CUDA C++ `torch-projectors` 快 2.43×–3.30×。在全部 8 款测试显卡上，实内积 FP32 伴随误差均低于 $10^{-7}$（`tl.constexpr` 在编译期剔除未启用的平移与 $4^3$ 三次插值模板）。
 
 ---
 
-## 跨阵营 8 款显卡算子耗时矩阵（$N = 1,024$ 颗粒，$M = 64$ 候选姿态）
+## 跨厂商 8 款显卡算子矩阵（$N = 1,024$ 颗粒，$M = 64$ 候选姿态）
 
-同一份 Python 算子源码通过 [`cryo_bench_harness.py`](cryo_bench_harness.py) 横跨 8 款显卡（9 套系统，2018–2026，覆盖 AMD `Vega 20`、`RDNA 3`、`RDNA 4` 与 NVIDIA `Turing`、`Ada`、`Blackwell`）实测：
+同一份 Python 算子源码通过 [`cryo_bench_harness.py`](cryo_bench_harness.py) 在 8 款显卡（9 套系统，2018–2026）上实测，覆盖 AMD `Vega 20`、`RDNA 3`、`RDNA 4` 与 NVIDIA `Turing`、`Ada`、`Blackwell`：
 
 | 盒尺寸 $D$ (`3D Half-Vol`) | **Tesla T4（`C++ 基线`）** | **Tesla T4（`Triton V2`）** | RX 9070 XT (`64MB` IC) | RTX 4090 (`72MB` L2) | RTX 5090 (`96MB` L2) `cu128` \| `cu132` | RTX 4080 (`64MB` L2) `V2` [`V1`] | RTX 4060 Ti (`32MB` L2) | Instinct MI50 (`gfx906` HBM2) | Radeon 780M (`gfx1103` 核显) |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -149,40 +265,60 @@ export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion
 | **256** (`64.50 MiB`) | `576.2 / 154.7` | `15.4 / 63.1` | **`4.10 / 16.22`** | **`5.04 / 8.32`** | **`2.58/9.76`** \| **`3.61/6.13`** | `7.48 / 30.81` [`19.93`] | `6.28 / 47.61` | `7.45 / 38.49` | `33.24 / 179.47` |
 | **320** (`125.78 MiB`) | `897.5 / 327.8` | `25.8 / 99.5` | **`6.78 / 28.41`** | **`7.50 / 12.90`** | **`4.08/14.20`** \| **`5.60/9.57`** | `11.55 / 39.19` [`40.01`] | `9.87 / 69.91` | `11.84 / 57.27` | `42.30 / 295.05` |
 
-*单元格为 `E-step / M-step` 耗时（ms；`Tesla T4（C++ 基线）` 为同卡分块 PyTorch + `torch-projectors` CUDA C++ 基线，原始 JSON 位于 [`benchmarks/results/`](benchmarks/results/)）。在 **RTX 4090** 与 **RTX 5090 (`cu132`)** 上，V2 无锁 CSR Gather 在 $D \ge 192$ 全尺寸优于 V1 原子写（RTX 5090 开启 CUDA Graph 后 $320^3$ 合计 E+M 为 `13.01 ms`）；$D=192$ 下 `$599` 的 **RX 9070 XT** 每 `$1,000` 硬件成本吞吐为 RTX 4090 的 `1.79×`，而 **Radeon 780M 轻薄本核显**（`< 2 GiB` 共享内存）亦反超 T4 C++ 基线 `3.16×–3.63×`。*
+*读表方法：每个单元格为 `E-step / M-step` 耗时（ms）。`Tesla T4（C++ 基线）` 为同一张 T4 上的分块 PyTorch + `torch-projectors` CUDA C++。`cu128 | cu132` 为 RTX 5090 分别使用 CUDA 12.8 与 CUDA 13.2 构建的 PyTorch 的两次运行。RTX 4080 一列中方括号内的 `[V1]` 为旧版原子写 Scatter 核（`triton_mstep_backproject_v1`）的 M-step 耗时，与 V2 CSR Gather 耗时并列。原始 JSON 位于 [`benchmarks/results/`](benchmarks/results/)。* 在 RTX 4090 与 RTX 5090（`cu132`）上，$D \ge 192$ 时 V2 CSR Gather 快于 V1 原子写 Scatter；RTX 5090 启用 CUDA Graph 后 $320^3$ 合计 E+M 为 13.01 ms。$D=192$ 时，RX 9070 XT 每 \$1,000 的算子吞吐为 RTX 4090 的 1.79×（每 \$1,000 每秒迭代 137.4 对 76.9 次；按美国首发官方建议价归一化，2025-03-06 的 \$599 对 2022-10-12 的 \$1,599，不计主机其余硬件成本）；Radeon 780M 笔记本核显（共享内存 < 2 GiB）比 T4 C++ 基线快 3.16×–3.63×。
 
-![图 9 — 跨阵营吞吐桥接与 Roofline](figures/fig2_cross_vendor_bridge_and_roofline.png)
-<p align="center"><sub><em>图 9 — 跨阵营 GPU 吞吐桥接、显存带宽扩展性与每 \$1,000 硬件成本吞吐率对比。</em></sub></p>
+![图 11 — 跨厂商吞吐桥接与 Roofline](figures/fig2_cross_vendor_bridge_and_roofline.png)
+<p align="center"><sub><em>图 11 — 跨厂商 GPU 吞吐桥接、显存带宽扩展性与每 \$1,000 硬件成本吞吐。</em></sub></p>
 
-![图 10 — 片上缓存容量相变与工作显存压缩](figures/fig3_infinity_cache_phase_transition.png)
-<p align="center"><sub><em>图 10 — 五档末级片上缓存容量扩展曲线与 98.1% E-step 工作显存压缩。</em></sub></p>
+![图 12 — Infinity Cache 相变与工作显存压缩](figures/fig3_infinity_cache_phase_transition.png)
+<p align="center"><sub><em>图 12 — 五档末级缓存容量的扩展曲线与 98.1% 的 E-step 工作显存压缩。</em></sub></p>
 
 ---
 
-## 16 GB 消费级显卡直跑 $D \to 1024^3$ 大提取框与频域超采样
+## 16 GB 消费级显卡上的大提取框（$D \to 1024^3$）与傅里叶超采样
 
-高欠焦会将 2–3 Å 的 CTF 高频干涉条纹向径向外围推移 $> 120\text{–}240\text{ Å}$，需要更宽的提取框（$512^2\text{–}1024^2$）或 $1.5\times / 2.0\times$ 频域填充（`RELION pad=2`）以免截断离域信号；省去四维切片缓冲后，**16 GB RX 9070 XT 可直接运行至 $D = 1024^3$**：
+高欠焦时，携带 2–3 Å 信息的 CTF 条纹会向颗粒外扩展超过 120–240 Å。保留这些信号需要更宽的提取框（$512^2\text{–}1024^2$）或 $1.5\times / 2.0\times$ 傅里叶填充（`RELION pad=2`）。由于不分配四维切片缓冲，16 GB RX 9070 XT 可运行至 $D = 1024^3$：
 
-| 盒尺寸 $D$ | 电镜应用场景（`M=64, HAS_SHIFTS=True`） | 3D 复数半空间 | 传统未融合 4D 切片缓冲 ($N=1024$) | Triton V2 E-Step 峰值显存 / 吞吐 | Triton V2 M-Step 峰值显存 / 吞吐 | 折算 9.37 万颗粒单趟 E+M |
+| 盒尺寸 $D$ | 电镜应用场景（`M=64, HAS_SHIFTS=True`） | 3D 复数半空间 | 未融合 4D 切片缓冲 ($N=1024$) | Triton V2 E-Step 峰值显存 / 吞吐 | Triton V2 M-Step 峰值显存 / 吞吐 | 折算 9.37 万颗粒、M=64 姿态单趟 E+M |
 |---:|---|---:|---:|---:|---:|---:|
-| **`360³`** | 80S 核糖体 $1.0\times$ 原生盒（`1.34 Å/px`） | `179.0 MiB` | `31.8 GiB` *(爆 16G)* | **`0.48 GiB`** / `5.94 MPose-P/s` | **`0.63 GiB`** / `23.97 kSlices/s` | `~4.9 s` |
-| **`512³`** | 高欠焦防 CTF 信号离域大提取框 | `514.0 MiB` | `64.2 GiB` *(爆 48G)* | **`1.11 GiB`** / `2.64 MPose-P/s` | **`1.49 GiB`** / `13.15 kSlices/s` | `~9.4 s` |
-| **`540³`** | **$1.5\times$ 频域超采样** | `602.9 MiB` | `71.5 GiB` *(爆 64G)* | **`1.26 GiB`** / `2.48 MPose-P/s` | **`1.71 GiB`** / `12.80 kSlices/s` | `~9.7 s` |
-| **`720³`** | **$2.0\times$ 频域超采样**（RELION `pad=2`） | `1.39 GiB` | `126.9 GiB` *(爆 80G)* | **`2.58 GiB`** / `1.40 MPose-P/s` | **`3.55 GiB`** / `7.15 kSlices/s` | `~17.4 s` |
-| **`1024³`** | **超大病毒衣壳 / 宽欠焦防离域提取框** ($N=128$) | **`4.01 GiB`** | **`256.5 GiB`** *(>3× H100)* | **`5.31 GiB`** / `0.42 MPose-P/s` | **`7.54 GiB`** / `2.85 kSlices/s` | `~47.1 s` |
+| **`360³`** | 80S 核糖体 $1.0\times$ 原生盒（`1.34 Å/px`） | `179.0 MiB` | `31.8 GiB` *(OOM 16G)* | **`0.48 GiB`** / `5.94 MPose-P/s` | **`0.63 GiB`** / `23.97 kSlices/s` | `~4.9 s` |
+| **`512³`** | 高欠焦防离域提取框 | `514.0 MiB` | `64.2 GiB` *(OOM 48G)* | **`1.11 GiB`** / `2.64 MPose-P/s` | **`1.49 GiB`** / `13.15 kSlices/s` | `~9.4 s` |
+| **`540³`** | **$1.5\times$ 傅里叶超采样** | `602.9 MiB` | `71.5 GiB` *(OOM 64G)* | **`1.26 GiB`** / `2.48 MPose-P/s` | **`1.71 GiB`** / `12.80 kSlices/s` | `~9.7 s` |
+| **`720³`** | **$2.0\times$ 超采样**（RELION `pad=2`） | `1.39 GiB` | `126.9 GiB` *(OOM 80G)* | **`2.58 GiB`** / `1.40 MPose-P/s` | **`3.55 GiB`** / `7.15 kSlices/s` | `~17.4 s` |
+| **`1024³`** | **病毒衣壳 / 宽 CTF 离域提取框**（**在 $N=128$ 下实测**） | **`4.01 GiB`** | **`256.5 GiB`** *(>3× H100)* | **`5.31 GiB`** / `0.42 MPose-P/s` | **`7.54 GiB`** / `2.85 kSlices/s` | `~47.1 s` |
 
-在固定姿态的 2,947 张 `EMPIAR-10028` 颗粒网格化对比（`E = 0`）中，$1.5\times$ 频域超采样（$540^3$）配合 $\mathrm{sinc}^2$ 实空间网格校正即可达到与 $2.0\times$ `pad=2`（$720^3$）一致的外缘球壳密度保真度，同时节省 **`2.37×` 三维体素显存**：
+*最后一列将实测吞吐外推到 9.37 万个颗粒、每个颗粒对 M = 64 个候选姿态打分的情形。实际精修中每个颗粒需评估的姿态多得多，且需迭代多轮，因此这些数值是下限，而非精修耗时。$1024^3$ 一行在每批 $N = 128$ 个颗粒（而非 1,024）下测得。*
 
-| 网格模式（`2,947` 张原生 `360×360` 颗粒） | 三维频域网格 | E + M GPU（`E=0`） | 无掩膜半图 $\text{FSC}_{0.143}$ | 对齐官方 `EMD-2660` $\text{FSC}_{0.143}$ | 高频平均 $\overline{\text{FSC}}_{8\to 3.6\text{ Å}}$ | 外缘球壳 ($95\text{–}145\text{ Å}$) CC |
+在固定姿态的 2,947 张 EMPIAR-10028 颗粒网格化对比（`E = 0`）中，$1.5\times$ 傅里叶超采样（$540^3$）配合 $\mathrm{sinc}^2$ 实空间网格校正，外缘球壳的密度保真度与 $2.0\times$ `pad=2`（$720^3$）相当，同时三维体素内存减少 2.37×：
+
+| 网格模式（`2,947` 张原生 `360×360` 颗粒） | 三维网格 | E + M GPU（`E=0`） | 无掩膜半图 $\text{FSC}_{0.143}$ | 对 `EMD-2660` 外部 $\text{FSC}_{0.143}$ | 高频平均 $\overline{\text{FSC}}_{8\to 3.6\text{ Å}}$ | 外缘球壳（$95\text{–}145\text{ Å}$）CC |
 |---|---:|---:|---:|---:|---:|---:|
 | **`1.0×` 三线性插值** | $360^3$ | **`0.60 s`** | `21.28 Å` | `4.596 Å` | `0.1829` | `0.4105` |
 | **`1.0×` Catmull–Rom 三次插值** | $360^3$ | `8.49 s` | **`14.81 Å`** | **`4.479 Å` (`+0.12 Å`)** | **`0.1876`** | `0.4102` |
-| **`1.5×` 超采样 + $\mathrm{sinc}^2$ 校正** | $540^3$ | **`3.57 s`** | `20.33 Å` | **`4.481 Å` (`+0.12 Å`)** | `0.1839` | **`0.4131`** |
-| **`2.0×` 超采样 + $\mathrm{sinc}^2$ 校正** (`pad=2`) | $720^3$ | **`2.71 s`** | `20.34 Å` | **`4.482 Å` (`+0.12 Å`)** | `0.1832` | **`0.4131`** |
+| **`1.5×` 超采样 + $\mathrm{sinc}^2$** | $540^3$ | **`3.57 s`** | `20.33 Å` | **`4.481 Å` (`+0.12 Å`)** | `0.1839` | **`0.4131`** |
+| **`2.0×` 超采样 + $\mathrm{sinc}^2$** (`pad=2`) | $720^3$ | **`2.71 s`** | `20.34 Å` | **`4.482 Å` (`+0.12 Å`)** | `0.1832` | **`0.4131`** |
+
+*`+0.12 Å` 为相对 `1.0×` 三线性插值一行在对 EMD-2660 外部 FSC 上的改善。仅有 2,947 个颗粒时，无掩膜半图 FSC 受噪声限制，不用于比较各模式。结论：三次插值与超采样带来相同的外部 FSC 提升；`1.5×` + $\mathrm{sinc}^2$ 在外缘球壳上与 `2.0×` 相当，内存更少，且比三次插值快 2.4×。*
 
 ---
 
 ## 安装与 Python 快速上手
+
+**已测试的配置**
+
+| 操作系统 | GPU | PyTorch | 说明 |
+|---|---|---|---|
+| Windows 11（原生 ROCm 7.13.0） | RX 9070 XT（`gfx1201`） | `2.9.1+rocm7.13.0`，`triton-windows 3.9.0.post30`，Python 3.12.16 | 图 1–2 的完整重构 |
+| WSL2 | RX 9070 XT（`gfx1201`） | `2.13.0a0+rocm7.13.0a20260416` | 算子矩阵 |
+| Linux | Tesla T4 | `2.15.0+cu132` | 算子矩阵 |
+| Linux | RTX 4060 Ti | `2.8.0+cu128` | 算子矩阵 |
+| Windows 11 | RTX 4080 | `2.8.0+cu128` | 算子矩阵 |
+| Windows 11 | RTX 4090 | `2.11.0+cu128` | 算子矩阵 |
+| Linux / Windows | RTX 5090 | `2.10.0+cu128` / `2.12.0+cu132` | 算子矩阵（`cu128` / `cu132` 两列） |
+| Linux | Instinct MI50（`gfx906`；驱动上报名称为 Radeon Pro VII） | `2.9.1+rocm6.3` | 算子矩阵 |
+| 未单独记录 | Radeon 780M（`gfx1103`） | `2.14.0+rocm10.1.0`，Triton 3.8.0 | 算子矩阵 |
+
+两份教程在 Linux 上的全程耗时尚未单独测量。
 
 ### 方案 A —— NVIDIA CUDA（`sm_75` Turing 至 `sm_120` Blackwell）
 ```bash
@@ -192,14 +328,41 @@ cd TritonCryoEM
 pip install -e ".[dev]"
 ```
 
-### 方案 B —— AMD ROCm（Linux / WSL2 DXG，RDNA 3 / RDNA 4 `gfx1201` / CDNA）
+### 方案 B —— AMD ROCm（Linux / WSL2，RDNA 3 / RDNA 4 / CDNA）
 ```bash
+# RDNA 4（gfx1200 / gfx1201）。RDNA 3 使用 https://rocm.nightlies.amd.com/v2/gfx110X-all/；
+# 其他架构在 https://rocm.nightlies.amd.com/v2/ 下有各自的索引
 pip install --pre torch triton --index-url https://rocm.nightlies.amd.com/v2/gfx120X-all/
 pip install numpy pytest scipy mrcfile
+git clone https://github.com/M1yahanya-Yu/TritonCryoEM.git
+cd TritonCryoEM
 pip install --no-build-isolation --no-deps -e .
 ```
 
+也可按照 [AMD PyTorch-on-Radeon 指南](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/native_linux/install-pytorch.html) 安装稳定版 ROCm wheel。
+
+### 方案 C —— 原生 Windows 上的 AMD ROCm（PowerShell，RX 9070 XT）
+```powershell
+uv venv --python 3.12 .venv
+.\.venv\Scripts\Activate.ps1
+uv pip install --index https://repo.amd.com/rocm/whl-multi-arch/ "torch[device-gfx1201]==2.9.1+rocm7.13.0"
+uv pip install --default-index https://pypi.org/simple/ "triton-windows==3.9.0.post30"
+uv pip install numpy scipy mrcfile pillow pytest
+uv pip install --no-deps -e .
+$env:CC = "$env:VIRTUAL_ENV\Lib\site-packages\triton\runtime\tcc\tcc.exe"   # Triton 随附的 TCC 编译器
+```
+以上命令根据已安装的包整理，并用 `uv --dry-run` 检查过；尚未在空环境中重新完整安装。来源：[AMD PyTorch wheel 索引](https://repo.amd.com/rocm/whl-multi-arch/torch/)、[triton-windows 3.9.0.post30](https://pypi.org/project/triton-windows/3.9.0.post30/)。[EMPIAR-10335 教程](docs/EMPIAR_10335_ZH.md)给出了全部命令的 PowerShell 版本。
+
+### 冒烟测试
+```bash
+python -c "import torch, triton; print(torch.cuda.is_available(), torch.cuda.get_device_name(0), torch.version.hip or torch.version.cuda, triton.__version__)"
+python -m pytest -q tests/test_empiar10028_example.py   # 预期 2 passed（仅 CPU）
+```
+ROCm 版 PyTorch 同样通过 `torch.cuda` 访问 GPU。
+
 ### Python API（兼容 `warpem/torch-projectors` 坐标约定）
+
+`triton_estep_pose_search` 为当前默认入口，与 `triton_estep_pose_search_v2` 是同一函数。`triton_mstep_backproject` 按每次调用选择内核：在 ROCm 上以及 CUDA 的大多数情况下使用 V2 CSR Gather（`triton_mstep_backproject_v2`），在少数实测更快的 CUDA 设备/盒尺寸组合上使用 V1 原子写 Scatter（`_v1`）。显式的 `_v1` / `_v2` 名称保留用于基准测试。下例使用随机张量；读取真实数据请使用 [`triton_cryoem/relion_bridge.py`](triton_cryoem/relion_bridge.py) 中的 `read_star` 与 `read_mrc`，或参考 [`benchmarks/cryoem/pack_empiar10028_example.py`](benchmarks/cryoem/pack_empiar10028_example.py) 中的缓存打包程序。
 
 ```python
 import torch
@@ -211,15 +374,15 @@ from triton_cryoem import (
 
 D, N, M = 192, 1024, 64
 H = D // 2 + 1
-device = "cuda"  # NVIDIA CUDA 与 AMD ROCm 调用完全一致
+device = "cuda"  # NVIDIA CUDA 与 AMD ROCm 调用方式相同
 
-# 1. 中心对齐实空间参考体 -> rfftn 三维复数半空间 [D, D, D//2+1]
+# 1. 中心对齐的实空间参考体 -> rfftn 三维复数半空间 [D, D, D//2+1]
 real_map = torch.randn((D, D, D), device=device, dtype=torch.float32)
 V_ref = torch.fft.rfftn(torch.fft.fftshift(real_map)).to(torch.complex64).contiguous()
 
 # 2. 颗粒二维半频谱 [N, D, H]、候选旋转矩阵 [M, 3, 3]、
 #    9 列 CTF 参数 [du_A, dv_A, astig_rad, lambda_A, cs_A, amp_contrast, apix_A, bfac_A2, phase_rad]
-#    以及可选二维像素平移 [N, 2]
+#    以及可选的二维像素平移 [N, 2]
 particles = torch.randn((N, D, H), device=device, dtype=torch.complex64)
 R_candidates = torch.eye(3, device=device).unsqueeze(0).repeat(M, 1, 1).contiguous()
 ctf_params = torch.tensor(
@@ -228,14 +391,14 @@ ctf_params = torch.tensor(
 ).repeat(N, 1).contiguous()
 shifts_px = torch.zeros((N, 2), device=device, dtype=torch.float32)
 
-# 3. 融合 E-step 姿态搜索 -> [N, M] 平方残差分数矩阵
+# 3. 融合 E-step 姿态搜索 -> [N, M] 平方残差分数
 scores = triton_estep_pose_search(
     V_ref, particles, R_candidates, ctf_params,
     shifts=shifts_px, interpolation="linear",
 )
 R_best = R_candidates[torch.argmin(scores, dim=1)].contiguous()
 
-# 4. 无锁 M-step 加权三维反投影 + Wiener 滤波重建
+# 4. 无锁 M-step 加权三维反投影 + Wiener 滤波
 G_num, G_den = triton_mstep_backproject(
     particles, R_best, ctf_params,
     shifts=shifts_px, interpolation="linear",
@@ -245,26 +408,26 @@ reconstructed_map = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 
 ---
 
-## ⚡ “游戏卡也能解电镜？” —— 3 分钟社区显卡天梯榜
+## 社区 GPU 基准测试（3 分钟便携工具包）
 
-[![查看一键测速说明](https://img.shields.io/badge/%E2%9A%A1_%E4%B8%80%E9%94%AE%E6%B5%8B%E9%80%9F%E5%B7%A5%E5%85%B7-friend__benchmark__kit%2F-004B87?style=for-the-badge)](friend_benchmark_kit/README.md)
-[![提交显卡战报登上天梯](https://img.shields.io/badge/%F0%9F%8F%86_%E4%B8%8A%E4%BC%A0%E6%88%98%E6%8A%A5%E7%99%BB%E4%B8%8A%E5%A4%A9%E6%A2%AF-GitHub_Issue-2A7B76?style=for-the-badge)](../../issues/new?template=gpu_benchmark_submission.yml)
-[![查看当前多卡天梯总表](https://img.shields.io/badge/%F0%9F%93%8A_%E5%BD%93%E5%89%8D%E5%A4%A9%E6%A2%AF-8_%E5%8D%A1_9_%E7%B3%BB%E7%BB%9F-C78A49?style=for-the-badge)](benchmarks/results/MULTI_GPU_MATRIX.md)
+[![一键基准测试工具包](https://img.shields.io/badge/%E2%9A%A1_1--Click_Benchmark_Kit-friend__benchmark__kit%2F-004B87?style=for-the-badge)](friend_benchmark_kit/README.md)
+[![提交 GPU 测试结果](https://img.shields.io/badge/%F0%9F%8F%86_Submit_Your_GPU_Score-GitHub_Issue-2A7B76?style=for-the-badge)](../../issues/new?template=gpu_benchmark_submission.yml)
+[![当前多卡矩阵](https://img.shields.io/badge/%F0%9F%93%8A_Current_Leaderboard-8_GPUs_%2F_9_Systems-C78A49?style=for-the-badge)](benchmarks/results/MULTI_GPU_MATRIX.md)
 
 > [!TIP]
-> **3 分钟便携显卡基准测试（`friend_benchmark_kit/`）。**
-> Windows 直接双击 **`Run_Benchmark_Windows.bat`**，Linux / WSL2 运行 `bash friend_benchmark_kit/run_friend_benchmark.sh`（亦可在 [Releases](../../releases/latest) 下载独立测速包；无需安装 Visual Studio 或 CUDA Toolkit），自动测完 $D = 64 \dots 320$ 五档盒尺寸与 FP32 伴随检验，并将生成的 ~40 KB `results_out/*.zip` 拖入 [**显卡跑分结果提交表单**](../../issues/new?template=gpu_benchmark_submission.yml) 即可合入总表（尤其欢迎 **RTX 4070 / 4080 SUPER、RTX 5070 / 5070 Ti / 5080、RX 7900 XTX 与 RX 9070**）。
+> **便携 GPU 基准测试（`friend_benchmark_kit/`，约 3 分钟）。**
+> Windows 上双击 `Run_Benchmark_Windows.bat`，Linux / WSL2 上运行 `bash friend_benchmark_kit/run_friend_benchmark.sh`（[独立发布压缩包](../../releases/latest)；无需 Visual Studio 或 CUDA Toolkit）。工具对 $D = 64 \dots 320$ 计时并做 FP32 伴随检验。请将生成的约 40 KB `results_out/*.zip` 附在 [GPU 基准测试提交 issue](../../issues/new?template=gpu_benchmark_submission.yml) 中。尤其欢迎 RTX 4070 / 4080 SUPER、RTX 5070 / 5070 Ti / 5080、RX 7900 XTX 与 RX 9070 的结果。
 
 ### 开发者测试命令
 
 ```bash
-# 运行完整单元、极坐标圆环、对偶 Brick-CSR、多卡归约与仓库卫生测试套件
+# 运行完整的单元、极坐标圆环、对偶 Brick-CSR、多卡与仓库卫生测试套件
 pytest tests/ -v
 
-# 在本地开发环境运行五档盒尺寸核心算子基准测试
+# 在克隆的开发环境中运行五档盒尺寸算子基准测试
 bash benchmarks/scripts/run_portable_benchmark.sh
 
-# 从实验 JSON 报告同步刷新 README 真实数据集表格
+# 从保存的 JSON 报告刷新 README 中的生物学基准表格
 python -B benchmarks/plotting/update_readme_v020.py --data-root /path/to/triton_cryoem_data
 ```
 
@@ -275,43 +438,55 @@ python -B benchmarks/plotting/update_readme_v020.py --data-root /path/to/triton_
 ```text
 triton-cryoem/
 ├── README.md / README_ZH.md             # 中英双语项目总览与快速上手
-├── pyproject.toml                       # 纯 Python 包与命令行入口配置 (v0.2.1)
-├── paper/
-│   └── TritonCryoEM_bioRxiv_Preprint.pdf # 预印本手稿 (bioRxiv MS# 2026/773382, CC BY-NC-ND 4.0)
-├── triton_cryoem/                       # 可导入 Python 算子包 (`import triton_cryoem`)
+├── pyproject.toml                       # 纯 Python 包与命令行入口配置 (v0.2.3)
+├── triton_cryoem/                       # 可导入的 Python 包 (`import triton_cryoem`)
 │   ├── kernels.py                       # 核心 Triton E-step、M-step、超采样与三维 Wiener 算子
-│   ├── ab_initio.py & ab_initio_bounds.py # 零先验频域 SGD 从头建模与有限姿态库前缀界
-│   ├── polar_ring_fft.py & polar_template_builder.py
-│   │                                    # SO(3)/SO(2) 极坐标圆环 FFT、对偶 Brick-CSR 模板构建与 FTK 平移
+│   ├── class2d.py, cnn_center.py, harmonic_reuse.py & pose_gauge.py
+│   │                                    # Stage 0 半角正规算子、解析傅里叶 CNN 与规范中心
+│   ├── ab_initio.py, _pose_cache.py & _pose_wmma.py
+│   │                                    # 零先验从头建模、cached_v2 与 WMMA 筛选粗搜索
+│   ├── polar_ring_fft.py, _polar_row_topk.py, _polar_shift_wmma_v2.py & polar_template_builder.py
+│   │                                    # 四象限极坐标 FFT、行极大 Top-16、实 FFT 与对偶 Brick-CSR
+│   ├── _mstep.py & refinement_v2.py     # 源端白化因式化 FP64 M-step、HT 梯度、配对局部锥与 CtfRefine
 │   ├── distributed.py                   # 二维多卡分片、ActiveFourierSphere 与周期 k 步 M-step 规约
-│   ├── refinement_v2.py                 # 多尺度 Refine3D、贝叶斯加权、CtfRefine 与显存常驻 FP64 累加
-│   ├── symmetry.py                      # 133 种点群设置、对称轴检测与立方无插值折叠
-│   ├── math_tools.py                    # 去垢剂胶束抑制、径向白化与紧凑颗粒缓存
-│   ├── math_tools_nextgen.py            # v0.3.0 埃瓦尔德球与构象算子 CPU 参考实现
-│   └── relion_bridge.py                 # 即插即用 RELION 4/5 STAR 解析、从头建模与多卡 CLI
-├── docs/                                # 选型指南、演进路线图、异构 GPU 池蓝图与 Roofline 技术报告
-│   ├── OPERATOR_SELECTION_GUIDE*.md     # 按大蛋白、小蛋白、膜蛋白与超大框分步推荐的算子选型指南
-│   ├── ROADMAP.md / ROADMAP_ZH.md       # 各版本里程碑及 v0.2.x / v0.3.0 开发路线
-│   ├── ASYNC_HETEROGENEOUS_ARCHITECTURE*.md # 解耦式高校/实验室异构 GPU 池系统架构蓝图
-│   └── BENCHMARK_REPORT.md / _ZH.md     # 完整 Roofline、ISA 寄存器遥测与算子验证详报
-├── figures/                             # 统一 300-DPI 高清图集（基线图 + v020/ 子目录）
-│   ├── fig1..fig4 & fig_workflow_*      # 核心算子对照、Roofline 与全栈 80S 总览图
-│   └── v020/                            # v0.2.x 精修、从头建模、极坐标缩放、异构池、80S 与 GPCR 图
-├── benchmarks/                          # 分类硬件与真实电镜基准测试套件
-│   ├── cryoem/                          # 真实生物数据集管线 (EMPIAR-10028 80S & EMPIAR-10786 GPCR)
-│   ├── plotting/                        # 出图脚本、多卡汇总器与 README 表格同步工具
-│   ├── scripts/                         # 便携五档盒尺寸基准脚本与硬件功耗/频率探针
-│   └── results/ & hw_telemetry/         # 8 卡 9 系统实测 JSON 日志与 ISA 寄存器遥测
-├── friend_benchmark_kit/                # 免重复拷贝的一键 Windows/Linux 社区显卡测速工具
-├── tests/                               # Pytest GPU 算子、对称性、数值精度与仓库卫生门禁测试
+│   ├── symmetry.py                      # 133 种点群设置、对称轴检测与立方折叠
+│   ├── math_tools.py & math_tools_nextgen.py
+│   │                                    # 胶束抑制、白化及下一代埃瓦尔德球/构象参考算子
+│   ├── relion_bridge.py                 # RELION 3.1/4/5 STAR 解析、从头建模与多卡 CLI
+│   └── legacy/                          # 隔离存放的历史与实验性试点模块（不在活跃主干内）
+├── docs/                                # 教程、活跃算子报告、流程指南与路线图
+│   ├── EMPIAR_10028.md / _ZH.md         # 图 1 的分步复现教程
+│   ├── EMPIAR_10335.md / _ZH.md         # 图 2 的分步复现教程
+│   ├── V023_ACTIVE_OPERATORS.md / _ZH.md # 当前活跃算子数学实现
+│   ├── OPERATOR_SELECTION_GUIDE*.md     # 针对大复合物、小蛋白与膜蛋白的分步算子方案
+│   ├── ROADMAP.md / ROADMAP_ZH.md       # 各版本里程碑（`v0.1.x` -> `v0.2.3` -> `v0.3.0`）
+│   ├── ASYNC_HETEROGENEOUS_ARCHITECTURE*.md # 解耦式高校/实验室异构 GPU 池架构蓝图
+│   └── BENCHMARK_REPORT.md / _ZH.md     # 完整 Roofline、ISA 与算子技术报告
+├── figures/                             # 统一 300-DPI 图集（基线图 + v020/ 子目录）
+│   ├── fig1..fig4 & fig_workflow_*      # 核心算子示意、Roofline 与全栈 80S 总览
+│   └── v020/                            # v0.2.x 精修、从头建模、80S、10335 与 GPCR 图
+├── benchmarks/                          # 分类的硬件与冷冻电镜基准测试套件
+│   ├── cryoem/                          # 真实生物数据管线 (EMPIAR-10028、EMPIAR-10335 与 EMPIAR-10786)
+│   ├── plotting/                        # 出图脚本、多卡汇总器与 README JSON 同步
+│   ├── scripts/                         # 便携五档盒尺寸基准脚本与 GPU 遥测探针
+│   └── results/ & hw_telemetry/         # 8 卡 / 9 系统实测 JSON 日志与 ISA 寄存器遥测
+├── friend_benchmark_kit/                # 一键 Windows/Linux 社区 GPU 基准测试工具（无重复拷贝）
+├── tests/                               # Pytest GPU、对称性、数值精度与仓库卫生测试
 └── SPEC.md / cryo_bench_harness.py / triton_cryoem_kernels.py
-                                         # 算子数学规范、五档盒尺寸校验脚本与扁平内核兼容入口
+                                         # 算子规范、五档盒尺寸基准脚本与扁平内核入口
 ```
 
 ---
 
+## 贡献与联系
+
+- **问题与疑问：** 请提交 [GitHub issue](../../issues)。重构相关问题请附上运行日志末尾与 `progress.json`（不要附数据）。
+- **GPU 测试结果：** 请使用 [GPU 基准测试提交模板](../../issues/new?template=gpu_benchmark_submission.yml)。
+- **代码贡献：** 欢迎提交 pull request；请先运行 `pytest tests/`。
+- **联系人：** Gongyu Liu · [m1yahanya.yu@gmail.com](mailto:m1yahanya.yu@gmail.com) · ORCID [`0009-0003-3700-0290`](https://orcid.org/0009-0003-3700-0290)。
+
 ## 开源许可、引用与数据致谢
 
-- **代码、密度图归档与预印本许可声明：** 仓库代码遵循 [MIT License](LICENSE)（`v0.2.1`；软件概念 DOI [`10.5281/zenodo.25093950`](https://doi.org/10.5281/zenodo.25093950)，[`CITATION.cff`](CITATION.cff)）。重构出的三维密度图、未滤波双半图、掩膜、局部弛豫坐标及 wwPDB OneDep 官方质检 PDF 报告由 Gongyu Liu（`0009-0003-3700-0290`）独立归档于数据集概念 DOI [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511)（[首版快照](https://zenodo.org/records/25140512)，**CC BY 4.0**）。`v0.1.2` 基线论文预印本（[`paper/TritonCryoEM_bioRxiv_Preprint.pdf`](paper/TritonCryoEM_bioRxiv_Preprint.pdf)；bioRxiv `BIORXIV/2026/773382`，当前处于初始形式筛查阶段、尚未经同行评审）版权归 © 2026 Gongyu Liu & Ziyang Zhang 所有（**CC BY-NC-ND 4.0**）。
-- **公开冷冻电镜数据集：** **EMPIAR-10028**（恶性疟原虫 80S 核糖体，Wong et al., *eLife* 2014；**EMD-2660** / **PDB 3J79, 3J7A**）与 **EMPIAR-10786**（人源 NK1R–miniGs/q70 A 类 GPCR 复合物，Harris et al., *Nat. Chem. Biol.* 2022；**EMD-24572** / **PDB 7RMI**）。
-- **C++/CUDA 基线参考：** 跨阵营 C++/CUDA 对照使用 [`warpem/torch-projectors`](https://github.com/warpem/torch-projectors)（`v0.13.1`, Tegunov et al.）。
+- **许可与归档 DOI：** 代码采用 MIT 许可（`v0.2.3`；软件概念 DOI [`10.5281/zenodo.25093950`](https://doi.org/10.5281/zenodo.25093950)，[`CITATION.cff`](CITATION.cff)）。重构的三维密度图、未滤波半图、掩膜、局部弛豫坐标及 wwPDB OneDep 验证 PDF 由 Gongyu Liu（`0009-0003-3700-0290`）归档于数据集概念 DOI [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511)（[首版](https://zenodo.org/records/25140512)，**CC BY 4.0**）。描述 `v0.2.3` 的预印本正在准备中。
+- **公开冷冻电镜数据集：** **EMPIAR-10028**（恶性疟原虫 80S 核糖体，Wong et al., *eLife* 2014；**EMD-2660** / **PDB 3J79, 3J7A**）、**EMPIAR-10335**（单层石墨烯上的 52 kDa 链霉亲和素，Han et al., *PNAS* 2020；**EMD-20907** / **PDB 6J6K**）与 **EMPIAR-10786**（人源 NK1R–miniGs/q70 A 类 GPCR 复合物，Harris et al., *Nat. Chem. Biol.* 2022；**EMD-24572** / **PDB 7RMI**）。
+- **基线参考：** 跨厂商 C++/CUDA 对照使用 [`warpem/torch-projectors`](https://github.com/warpem/torch-projectors)（`v0.13.1`, Tegunov et al.）。

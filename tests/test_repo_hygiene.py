@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import posixpath
 import re
 import subprocess
 
@@ -38,7 +39,10 @@ ALLOWED_TOP_LEVEL_DIRS = {
     "triton_cryoem",
 }
 
-FORBIDDEN_EXTENSIONS = {".zip", ".tar", ".gz", ".7z", ".mrc", ".mrcs", ".map", ".pse"}
+FORBIDDEN_EXTENSIONS = {
+    ".zip", ".tar", ".gz", ".7z", ".mrc", ".mrcs", ".map", ".pse",
+    ".log", ".pt", ".pth", ".npy", ".npz", ".pyc",
+}
 
 
 def _git_tracked_files() -> list[str]:
@@ -76,6 +80,11 @@ def test_clean_top_level_layout_and_no_binary_archives() -> None:
     for rel in tracked:
         assert all(ord(ch) < 128 for ch in rel), f"Non-ASCII tracked path causes cross-platform Git quoting issues: {rel!r}"
         parts = pathlib.PurePosixPath(rel).parts
+        name = parts[-1].lower()
+        assert name not in {"agents.md", ".env"}, f"Local file tracked: {rel}"
+        assert "verification_notes" not in name, f"Internal review notes tracked: {rel}"
+        assert not name.startswith(("nvidia_smi_q_", "benchmark_log_")), f"Raw device log tracked: {rel}"
+        assert rel not in {"hardware_probe.json", "HARDWARE_FACTS.md"}, f"Local probe output tracked: {rel}"
         if len(parts) > 1:
             assert parts[0] in ALLOWED_TOP_LEVEL_DIRS, f"Uncategorized top-level directory {parts[0]!r} in {rel!r}"
         ext = pathlib.PurePosixPath(rel).suffix.lower()
@@ -91,26 +100,31 @@ def test_no_loose_scripts_at_benchmarks_root() -> None:
         parts = pathlib.PurePosixPath(rel).parts
         if parts[0] == "benchmarks" and len(parts) == 2:
             assert rel in allowed_bench_root, (
-                f"Loose file at benchmarks/ root ({rel!r}); place under cryoem/, plotting/, scripts/, results/, hw_telemetry/, or audits/."
+                f"Loose file at benchmarks/ root ({rel!r}). Place in a benchmark subdirectory."
             )
 
 
 def test_markdown_relative_links_resolve() -> None:
     tracked = _git_tracked_files()
+    # A local, ignored target can pass exists() but disappear in a fresh clone.
+    published = set(tracked)
+    for rel in tracked:
+        published.update(str(parent) for parent in pathlib.PurePosixPath(rel).parents)
     link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
     for rel in tracked:
         if not rel.endswith(".md"):
             continue
         md_path = REPO_ROOT / rel
         text = md_path.read_text(encoding="utf-8")
-        # Strip fenced code blocks before link scanning
-        text_no_code = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+        # Display math can contain a bracketed expression evaluated at (s).
+        text_no_code = re.sub(r"```.*?```|\$\$.*?\$\$", "", text, flags=re.DOTALL)
         for raw_target in link_re.findall(text_no_code):
             target = raw_target.strip().split()[0].split("#")[0]
             if not target or target.startswith(("http://", "https://", "mailto:", "../../issues", "../../releases")):
                 continue
-            resolved = (md_path.parent / target).resolve()
-            assert resolved.exists(), f"Broken relative link in {rel}: {raw_target!r} -> {resolved}"
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
+            assert resolved in published, f"Unpublished target in {rel}: {raw_target!r} -> {resolved}"
+            assert (REPO_ROOT / resolved).exists(), f"Missing link target in {rel}: {resolved}"
 
 
 if __name__ == "__main__":

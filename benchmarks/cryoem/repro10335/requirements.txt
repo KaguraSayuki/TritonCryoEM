@@ -1,0 +1,8 @@
+# Install the ROCm PyTorch and Triton builds for your platform first.
+# The v0.2.3 Windows run used Python 3.12, torch 2.9.1+rocm7.13.0,
+# triton-windows 3.9.0.post30. See docs/EMPIAR_10335.md for wheel sources.
+numpy>=1.24
+scipy>=1.10
+mrcfile>=1.5
+Pillow>=9.1
+pytest>=7.4
