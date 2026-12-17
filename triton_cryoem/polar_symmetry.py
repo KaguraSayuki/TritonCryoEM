@@ -12,6 +12,7 @@ import math
 import numpy as np
 import torch
 
+from ._refinement_common import fp64_device
 from .symmetry import (
     cubic_conjugacy_frame, is_exact_cubic_lattice_group,
     point_group64, symmetrize_halfspace_cubic_exact,
@@ -97,10 +98,12 @@ def polar_view_bank(volume, group, full_views, *, tolerance=1e-5):
     if count == full_views:
         info["reason"] = "no usable lattice reduction"
         return None, info
+    wide = fp64_device(volume.device)
+    vol64 = volume.to(wide).to(torch.complex128)
     projected, _ = symmetrize_halfspace_cubic_exact(
-        volume.to(torch.complex128), torch.zeros_like(volume.real, dtype=torch.float64),
+        vol64, torch.zeros_like(vol64.real, dtype=torch.float64),
         h, average=True)
-    error = float((volume - projected).norm() / volume.norm())
+    error = float((vol64 - projected).norm() / vol64.norm())
     if not math.isfinite(error) or error > tolerance:
         info.update(reason="template symmetry check failed",
                     relative_error=error if math.isfinite(error) else None)
