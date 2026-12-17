@@ -77,12 +77,14 @@ def fit_coarse_filter(y, ctf, coord, noise, *, box_size, pixel_size,
 
 def translation_proposals(y, ctf, coord, noise, *, box_size, pixel_size,
                           diameter_angstrom, sigma_px, grid, score_shell=5, cnn=None,
-                          sigma_limit_px=None):
+                          sigma_limit_px=None, return_posterior=False):
     """Propose fine-grid locations. Scores never enter the class likelihood.
 
     Fit on the whole supplied interior band. Only rounded shells 1..score_shell
     contribute to the translation score. Coordinates are (kx,ky), shifts (y,x).
     The optional CNN replaces only the score, keeping the grid and gates fixed.
+    Set return_posterior=True to retain the coarse distribution for
+    shift_budget.budget_shifts. Fit each half separately in a split search.
     """
     if grid.ndim != 2 or grid.shape[1] != 2 or score_shell < 1:
         raise ValueError("expected a square shift grid and positive scoring cutoff")
@@ -113,7 +115,8 @@ def translation_proposals(y, ctf, coord, noise, *, box_size, pixel_size,
         sigma_limit_px = 4. if cnn is None else step
     if not 0 < sigma_limit_px < float("inf"):
         raise ValueError("Invalid proposal sigma limit")
-    info = decode_proposals(score, grid, sigma_px, step, axis[-1], sigma_limit=sigma_limit_px)
+    info = decode_proposals(score, grid, sigma_px, step, axis[-1], sigma_limit=sigma_limit_px,
+                            return_posterior=return_posterior)
     return info, diagnostics
 
 
@@ -137,7 +140,7 @@ def _matched_scores(cross, coord, grid, box_size):
     return torch.cat(scores), relative
 
 
-def decode_proposals(score, grid, sigma_px, step, extent, *, sigma_limit):
+def decode_proposals(score, grid, sigma_px, step, extent, *, sigma_limit, return_posterior=False):
     posterior = (score - grid.square().sum(1)/(2*sigma_px**2)).softmax(1)
     mode = grid[posterior.argmax(1)]
     weight = posterior * ((grid[None] - mode[:, None]).abs().amax(-1) <= step)
@@ -153,6 +156,9 @@ def decode_proposals(score, grid, sigma_px, step, extent, *, sigma_limit):
     window_mass = (posterior * ((grid[None]-estimate[:, None]).abs().amax(-1) <= 6)).sum(1)
     if not torch.isfinite(estimate).all():
         raise ValueError("nonfinite coarse translation proposal")
-    return dict(estimate=estimate, sigma=sigma, peak_mass=mass, boundary=boundary,
+    info = dict(estimate=estimate, sigma=sigma, peak_mass=mass, boundary=boundary,
                 proposed=use, anchor=torch.where(use[:, None], estimate, 0.),
                 window_mass=window_mass)
+    if return_posterior:
+        info["posterior"] = posterior
+    return info

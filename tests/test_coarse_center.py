@@ -83,12 +83,17 @@ def test_proposal_scores_rounded_shells_and_preserves_global_hypotheses():
     axis = torch.arange(-16., 17., 4.)
     grid = torch.cartesian_prod(axis, axis)
 
-    def propose(obs):
+    def propose(obs, **options):
         return translation_proposals(obs, torch.ones_like(obs.real), coord, torch.full((33,), .001),
                                      box_size=d, pixel_size=1., diameter_angstrom=16.,
-                                     sigma_px=4., grid=grid)
+                                     sigma_px=4., grid=grid, **options)
 
     info, diag = propose(y)
+    full, _ = propose(y, return_posterior=True)
+    posterior = full.pop("posterior")
+    torch.testing.assert_close(info, full)
+    assert posterior.shape == (len(y), len(grid))
+    torch.testing.assert_close(posterior.sum(-1), torch.ones(len(y)))
     assert diag["scored_samples"] == int((r.round() <= 5).sum()) > int((r <= 5).sum())
     assert diag["fft_relative_max"] < 1e-4 and info["proposed"].all()
     torch.testing.assert_close(info["anchor"], offsets, atol=.01, rtol=0.)
