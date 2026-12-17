@@ -15,7 +15,6 @@ import numpy as np
 from PIL import Image
 import torch
 
-from benchmarks.cryoem import empiar10335_fused_refine as ref
 from benchmarks.cryoem.jitter4 import conditional as cond
 from benchmarks.cryoem.jitter4.conditional import D, K, Q
 from triton_cryoem.ab_initio import _gradient, evaluate_ctf, fourier_coordinates, project_fourier
@@ -182,7 +181,7 @@ def check_gradient(volume, raw, ct, coords, csh, noise, rot, post, ht, shifts, g
     return dict(grad=rel(gn, gg), diag=rel(gd, dd), power=rel(power, pp))
 
 
-def run(source, output, arrays):
+def run(source, output, arrays, *, pilot_seed=None):
     if not torch.version.hip or not torch.cuda.is_available():
         raise RuntimeError("Phase 1 requires PyTorch with an available ROCm device")
     ops = cond.operator_options(Namespace())
@@ -194,7 +193,21 @@ def run(source, output, arrays):
     output.mkdir(parents=True, exist_ok=False)
     try:
         with _count_dispatch() as dispatch, ThreadPoolExecutor(max_workers=1) as pool:
-            _fit(source, output, arrays, ops, dispatch, pool)
+            if pilot_seed is None:
+                for _ in _fit(source, output, arrays, ops, dispatch, pool):
+                    raise RuntimeError("Unexpected pause in the single-start run")
+                return
+
+            from .pilots import fit_pair, PAUSE
+
+            def start(folder, seed):
+                folder.mkdir()
+                return _fit(source, folder, arrays, ops, dispatch, pool,
+                            seed=seed, pause=PAUSE)
+
+            winner = fit_pair(output, pilot_seed, start)
+            print(f"Selected Phase 1 directory {winner}", flush=True)
+            return winner
     except Exception as exc:
         path = output / "status.json"
         state = json.loads(path.read_text(encoding="utf8")) if path.exists() else {}
@@ -204,7 +217,12 @@ def run(source, output, arrays):
 
 
 @torch.no_grad()
-def _fit(source, out, arrays, ops, dispatch, pool):
+def _fit(source, out, arrays, ops, dispatch, pool, *, seed=SEED, pause=None):
+    """Yield at the pilot boundary with this fit's tensors and RNGs still live."""
+    # Importing this module installs the process-wide blind guard. Keep
+    # the guard in the fit worker and activate it before any input reads.
+    from benchmarks.cryoem import empiar10335_fused_refine as ref
+
     save = partial(_save, out)
     save("status.json", dict(stage="加载扰动频谱 · FFT 盲定位", step=0))
     variables = ("HIP_LAUNCH_BLOCKING", "AMD_SERIALIZE_KERNEL", "AMD_SERIALIZE_COPY",
@@ -212,7 +230,7 @@ def _fit(source, out, arrays, ops, dispatch, pool):
     save("config.json", dict(
         run="non-blind diagnostic preparation, label-free fit", pid=os.getpid(),
         operators=ops, symmetry_policy=ed.POLICY, env={k: os.getenv(k) for k in variables},
-        steps=STEPS, batch=BATCH, seed=SEED, samples=K, shifts=Q,
+        steps=STEPS, batch=BATCH, seed=seed, samples=K, shifts=Q,
         grid_support_px=[-10, 10], sigma_px=3.5, input_path=str(source), E_mask_cosine_px=[32, 42],
         buckets=[r for r, _ in SCHEDULE], radii=[min(r, D*PIXEL/6) for r, _ in SCHEDULE],
         views=[v for _, v in SCHEDULE], stage_length=120, angles=256,
@@ -231,8 +249,8 @@ def _fit(source, out, arrays, ops, dispatch, pool):
     window_E = box_outer_window(D, ndim=3, inner_fraction=32/64, outer_fraction=42/64, device="cuda")
     axis = torch.arange(-9.75, 10, .5, device="cuda")
     mass = initial_proposal(out, obs, cp, noise, axis)
-    gen = torch.Generator().manual_seed(SEED)
-    rng = torch.Generator(device="cuda").manual_seed(2*SEED)
+    gen = torch.Generator().manual_seed(seed)
+    rng = torch.Generator(device="cuda").manual_seed(2*seed)
     volume = torch.fft.rfftn(torch.randn((D,)*3, generator=gen).cuda()*(.05/math.sqrt(D**3)))
     moment, metric = torch.zeros_like(volume), torch.zeros_like(volume.real)
     order = torch.randperm(n, generator=gen)
@@ -426,3 +444,13 @@ def _fit(source, out, arrays, ops, dispatch, pool):
         ))
         if t == 1 or t % 60 == 0:
             print(f"Step {t} {sym} elapsed {elapsed:.2f} s, sigma {hist['sigma']:.3f} px", flush=True)
+        if t == pause:
+            # One dispatch hook serves both fits. Isolate their diagnostics
+            # and exclude the suspended interval from per-fit elapsed time.
+            retained = dispatch.copy()
+            dispatch.clear()
+            suspended = time.perf_counter()
+            yield t
+            start += time.perf_counter() - suspended
+            dispatch.clear()
+            dispatch.update(retained)

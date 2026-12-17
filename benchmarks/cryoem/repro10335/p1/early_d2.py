@@ -45,10 +45,12 @@ def prep(v, radius):
     return ref.strict_lowpass(v, radius), shift
 
 
-def detect(v, shift, t, radius, verify_only):
+def detect(v, shift, t, radius, verify_only, *, stable_axis_ties=False):
     from triton_cryoem.symmetry import detect_symmetry_from_c1
 
     extra = dict(candidate_groups=("D2",)) if verify_only else {}
+    if stable_axis_ties:
+        extra["stable_axis_ties"] = True
     q = detect_symmetry_from_c1(
         v, seed_radius=radius, min_cross=POLICY["cross"],
         max_relative_loss=1-POLICY["ratio"], seed=POLICY["seed"], **extra,

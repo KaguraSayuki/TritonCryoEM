@@ -470,6 +470,19 @@ def _fit_symmetry_center(cross, delta, bound):
     return t
 
 
+_AXIS_TOL = 1.e-12
+
+
+def _axis_trial(options, stable_axis_ties):
+    best = max(options, key=lambda v: v[0])
+    if not stable_axis_ties:
+        return best
+    # A rotation about the limiting twofold axis can leave its correlation
+    # unchanged. Resolve the resulting plateau in the fixed trial order,
+    # using the same tolerance as the convergence test.
+    return next((trial for trial in options if trial[0] >= best[0] - _AXIS_TOL), best)
+
+
 @torch.no_grad()
 def detect_point_group_cross_half(
     V_halfA: torch.Tensor,
@@ -487,12 +500,15 @@ def detect_point_group_cross_half(
     manual_symmetry: str | None = None,
     max_center_px: float = 4.0,
     seed_radius: float | None = None,
+    stable_axis_ties: bool = False,
 ) -> dict:
     """Fit axes and center on low frequencies, score on held-out frequencies.
 
     manual_symmetry adds a hypothesis, never bypassing the validation.
     For a single seed pass V_halfB=None and its strict Fourier seed_radius.
     This only screens self-consistency and provides no half-map p-value.
+    With stable_axis_ties, trial scores within the axis convergence
+    tolerance of the optimum are resolved in generation order.
     """
     D = _box(V_halfA)
     single = V_halfB is None
@@ -583,8 +599,8 @@ def detect_point_group_cross_half(
                         for sign in (-1.0, 1.0):
                             trial = _rotvec_np(sign * math.radians(degrees) * axis) @ U
                             options.append((score(trial, center), trial))
-                    new_value, new_U = max(options, key=lambda v: v[0])
-                    if new_value <= value + 1e-12:
+                    new_value, new_U = _axis_trial(options, stable_axis_ties)
+                    if new_value <= value + _AXIS_TOL:
                         break
                     value, U = new_value, new_U
             if max_center_px:
