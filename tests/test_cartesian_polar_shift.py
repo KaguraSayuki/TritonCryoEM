@@ -1,3 +1,4 @@
+import pytest
 import torch
 from triton_cryoem.class2d import PolarClass2DNormal, scorer_from_2d_templates
 from triton_cryoem.polar_ring_fft import (
@@ -59,3 +60,49 @@ def test_cartesian_shift_scores_lse_and_em_identity():
     terms = (op.cross * rings.conj()).real - .5 * op.energy * rings.abs().square()
     torch.testing.assert_close((terms * grid.quadrature_weights).sum((-2, -1)),
                                expected, atol=1e-10, rtol=1e-10)
+
+
+@pytest.mark.parametrize("device", ["cpu"] + [
+    name for name in ("cuda", "xpu", "mps")
+    if getattr(getattr(torch, name, None), "is_available", lambda: False)()
+])
+@pytest.mark.parametrize("d", [127, 128])
+def test_fractional_shift_matches_real_part_of_full_inverse(d, device, monkeypatch):
+    """Real particles can have nonzero Nyquist coefficients before the phase ramp."""
+    from triton_cryoem import _polar_grid as polar
+
+    rng = torch.Generator().manual_seed(412)
+    raw = torch.fft.rfft2(torch.randn(4, d, d, generator=rng), norm="ortho")
+    shifts = torch.rand(4, 9, 2, generator=rng) * 4 - 2
+    grid = PolarRingGrid(d, radius=8, n_rings=16, bandlimit=63, n_phi=256, device=device)
+    reverse = (-torch.arange(d)) % d
+
+    # Complete the interior columns by conjugation. Taking the real part of a
+    # full inverse is well defined even when the ramp breaks a boundary pair.
+    fr = torch.fft.fftfreq(d, dtype=torch.float64)[:, None]
+    fc = torch.fft.rfftfreq(d, dtype=torch.float64)[None, :]
+    dr, dc = shifts.double().unbind(-1)
+    phase = 2 * torch.pi * (dr[..., None, None] * fr + dc[..., None, None] * fc)
+    half = raw[:, None] * torch.exp(1j * phase)
+    interior = half.index_select(-2, reverse)[..., 1:(d+1)//2]
+    full = torch.cat((half, interior.flip(-1).conj()), -1)
+    real = torch.fft.ifft2(full).real.reshape(-1, d, d)
+    cpu = PolarRingGrid(d, radius=8, n_rings=16, bandlimit=63, n_phi=256, device="cpu")
+    expected = _resample_particles(torch.fft.rfft2(real).cfloat(), cpu)
+
+    pad = polar._pad_half
+    boundaries = []
+
+    def inspect(spectrum, ndim, oversample):
+        if d % 2 == 0:
+            boundaries.append(spectrum[..., [0, d//2]].cpu())
+        return pad(spectrum, ndim, oversample)
+
+    monkeypatch.setattr(polar, "_pad_half", inspect)
+    y = raw.to(device)
+    actual = _resample_shifted_particles(y, shifts.to(device), grid)
+    torch.testing.assert_close(y.cpu(), raw, rtol=0, atol=0)
+    torch.testing.assert_close(actual.cpu().flatten(0, 1), expected, atol=2e-5, rtol=2e-5)
+    if d % 2 == 0:
+        edges = torch.cat(boundaries)
+        torch.testing.assert_close(edges, edges.index_select(-2, reverse).conj(), atol=0, rtol=0)

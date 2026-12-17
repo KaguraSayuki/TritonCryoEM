@@ -205,6 +205,8 @@ def _resample_shifted_particles(spectra, shifts, grid, oversample=2, interpolati
     scale = 2*math.pi*d/grid.box_size
     rows = torch.fft.fftfreq(d,device=wide,dtype=torch.float64)*scale
     cols = torch.fft.rfftfreq(d,device=wide,dtype=torch.float64)*scale
+    if oversample > 1 and d % 2 == 0:
+        reverse = (-torch.arange(d, device=spectra.device)) % d
     for lo in range(0,n*q,batch):
         hi = min(lo+batch,n*q)
         indices = torch.arange(lo,hi,device=wide)
@@ -216,6 +218,12 @@ def _resample_shifted_particles(spectra, shifts, grid, oversample=2, interpolati
         col_phase = torch.polar(torch.ones_like(col_arg),col_arg).to(spectra.dtype)
         shifted = (spectra[ni.to(spectra.device)] * row_phase.to(spectra.device)[:, :, None]
                    * col_phase.to(spectra.device)[:, None, :])
+        if oversample > 1 and d % 2 == 0:
+            # A fractional ramp can break conjugate symmetry on the two
+            # self-paired rFFT columns. Project them before the real inverse,
+            # preserving the real part of a full complex inverse on any backend.
+            edges = shifted[..., ::d//2]
+            edges.copy_(0.5 * (edges + edges.index_select(-2, reverse).conj()))
         fine = _pad_half(shifted,2,oversample)
         result[lo:hi] = _gather_half(fine,points,2,interpolation)
     return result.reshape(n,q,grid.n_rings,grid.n_phi)
