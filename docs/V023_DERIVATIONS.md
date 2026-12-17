@@ -12,11 +12,11 @@ $$
 \begin{aligned}
 A_k &= Y_k C_k w_k,\\
 h_j(s)&=\sum_k A_k T_{jk}\exp(2\pi i\,k\cdot s/D_0)
-       =\mathcal F^{-1}_{\mathrm{sum}}[A T_j](s).
+       =\mathcal F_{\mathrm{sum}}^{-1}\lbrack A T_j\rbrack(s).
 \end{aligned}
 $$
 
-Here $k$ is a frequency in cycles per box, $Y_k$ the complex observation, $C_k$ the real CTF, $w_k$ the noise precision, and $A_k$ their product. The displacement $s$ and box width $D_0$ are in original pixels. The index $j$ selects the circular, cosine or sine template $T_j$. The sum is over the full frequency grid, $i^2=-1$, and $\mathcal F^{-1}_{\mathrm{sum}}$ denotes the unnormalized inverse transform. The implementation stores one half-spectrum and restores the conjugate terms with an inverse real FFT.
+Here $k$ is a frequency in cycles per box, $Y_k$ the complex observation, $C_k$ the real CTF, $w_k$ the noise precision, and $A_k$ their product. The displacement $s$ and box width $D_0$ are in original pixels. The index $j$ selects the circular, cosine or sine template $T_j$. The sum is over the full frequency grid, $i^2=-1$, and $\mathcal F_{\mathrm{sum}}^{-1}$ denotes the unnormalized inverse transform. The implementation stores one half-spectrum and restores the conjugate terms with an inverse real FFT.
 
 The cosine and sine channels describe an ellipse of arbitrary in-plane orientation because $\cos 2(\theta-\alpha)=\cos 2\theta\cos 2\alpha+\sin 2\theta\sin 2\alpha$, where $\theta$ is the frequency angle and $\alpha$ the ellipse orientation. This replaces a separate template for each angle with two coefficients. For Gaussian coefficients, completing the square gives
 

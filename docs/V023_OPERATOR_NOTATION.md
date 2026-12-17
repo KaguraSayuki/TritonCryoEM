@@ -47,7 +47,7 @@ Equations use $(x,y)$. Shift arrays generally store $(dy,dx)$ and frequencies us
 |---|---|---|
 | $x$ | 待求类平均图的傅里叶系数 | Unknown class spectrum |
 | $\mathcal A$ | 从笛卡尔网格插值到极坐标环并限制角向频带 | Band-limited polar sampling |
-| $\mathcal A^*$ | 按实内积定义的伴随，将贡献送回网格 | Real-inner-product adjoint |
+| $\mathcal A^{\ast}$ | 按实内积定义的伴随，将贡献送回网格 | Real-inner-product adjoint |
 | $\Lambda$ | 法方程中的正则化项 | Regularization operator |
 | $\Lambda_{kk}$ | 逐频点正则化时频点 $k$ 的权重 | Regularization weight at frequency $k$ for a diagonal penalty |
 | $b$ | 含径向积分权重的极坐标数据项 | Radially weighted data term |
@@ -58,7 +58,7 @@ Equations use $(x,y)$. Shift arrays generally store $(dy,dx)$ and frequencies us
 | $W_1$ | 后半圈权重 | Opposite-half weights |
 | $u$ | 半圈复样本 | Half-circle complex samples |
 | $E$ | 用共轭对称性补齐另一半 | Hermitian extension |
-| $E^*$ | 将后半圈取共轭后加到前半圈 | Adjoint folding |
+| $E^{\ast}$ | 将后半圈取共轭后加到前半圈 | Adjoint folding |
 | $P$ | 全圈角向带限投影 | Full-circle angular band projection |
 | $P_h$ | 半圈上的等效投影 | Equivalent half-circle projection |
 | $A$ | 每整圈的角向采样点数 | Angular samples per circle |
@@ -91,7 +91,7 @@ Equations use $(x,y)$. Shift arrays generally store $(dy,dx)$ and frequencies us
 | 符号 / Symbol | 中文含义与单位 | English |
 |---|---|---|
 | $T_k$ | 径向参考模板 | Radial reference |
-| $\mathcal F^{-1}_{\mathrm{sum}}$ | 未除以网格点数的逆离散傅里叶变换 | Unnormalized inverse discrete Fourier transform |
+| $\mathcal F_{\mathrm{sum}}^{-1}$ | 未除以网格点数的逆离散傅里叶变换 | Unnormalized inverse discrete Fourier transform |
 | $g_0$ | 圆对称通道的径向增益 | Isotropic radial gain |
 | $g_2$ | 二阶角向通道的径向增益 | Second-order radial gain |
 | $\theta_k$ | 频点方位角，rad | Frequency azimuth |
@@ -111,8 +111,8 @@ Equations use $(x,y)$. Shift arrays generally store $(dy,dx)$ and frequencies us
 | $D_{nj}^{\min}$ | 固定取向对全部平移取最小残差 | Best shift cost per orientation |
 | $\tilde Y_{nqk}$ | 乘过 CTF 的移相观测 $C_{nk}Y_{nk}e^{i\phi_k(s_{nq})}$ | CTF-weighted shifted observation |
 | $N_{\rm top}$ | 保留的取向数 | Orientation count to retain |
-| $D^{\rm lo}_{njq}$ | 候选残差下界 | Lower cost bound |
-| $D^{\rm hi}_{njq}$ | 候选残差上界 | Upper cost bound |
+| $D_{njq}^{\rm lo}$ | 候选残差下界 | Lower cost bound |
+| $D_{njq}^{\rm hi}$ | 候选残差上界 | Upper cost bound |
 | $\tau$ | 块内各取向最优上界的第 $N_{\rm top}$ 小值 | $N_{\rm top}$-th smallest per-orientation upper bound |
 
 ## 取向抽样与随机梯度 / Sampling and gradients · Op-4, Op-5

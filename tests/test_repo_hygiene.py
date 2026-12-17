@@ -148,6 +148,131 @@ def test_python_module_line_limit() -> None:
     )
 
 
+def _cm_underscore_flanks(s: str, pos: int) -> tuple[bool, bool]:
+    prev_ch = s[pos - 1] if pos > 0 else " "
+    next_ch = s[pos + 1] if pos + 1 < len(s) else " "
+    prev_ws, next_ws = prev_ch.isspace(), next_ch.isspace()
+    prev_punct = (not prev_ws) and (not prev_ch.isalnum())
+    next_punct = (not next_ws) and (not next_ch.isalnum())
+    left_flank = (not next_ws) and ((not next_punct) or prev_ws or prev_punct)
+    right_flank = (not prev_ws) and ((not prev_punct) or next_ws or next_punct)
+    return (
+        left_flank and ((not right_flank) or prev_punct),
+        right_flank and ((not left_flank) or next_punct),
+    )
+
+
+def test_markdown_mathjax_gfm_safe() -> None:
+    """Catch CommonMark/GFM conflicts that corrupt MathJax rendering on GitHub."""
+    inline_re = re.compile(r"(?<!\\)\$(?!\$)(?!`)(.+?)(?<!\\)\$")
+    code_re = re.compile(r"`[^`]*`")
+    link_url_re = re.compile(r"\]\([^)]*\)")
+    list_re = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
+    issues: list[str] = []
+
+    for rel in _git_tracked_files():
+        if not rel.endswith(".md") or rel in LOCKED_ROOT_SHA256:
+            continue
+        raw_lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
+        lines, in_fence = [], False
+        for line in raw_lines:
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                lines.append("")
+            else:
+                lines.append("" if in_fence else line)
+
+        in_dd, dd_start, dd_buf = False, 0, []
+        blocks: list[tuple[int, str]] = []
+        cur_start, cur_lines = 0, []
+
+        def flush() -> None:
+            if cur_lines:
+                blocks.append((cur_start, "\n".join(cur_lines)))
+                cur_lines.clear()
+
+        for ln, line in enumerate(lines, 1):
+            s = line.strip()
+            if not in_dd and s.startswith("$$") and s.endswith("$$") and len(s) > 4:
+                flush()
+                issues.append(f"{rel}:{ln} single-line $$ block")
+                continue
+            if s == "$$":
+                flush()
+                if not in_dd:
+                    in_dd, dd_start, dd_buf = True, ln, []
+                else:
+                    in_dd = False
+                    joined = "\n".join(dd_buf)
+                    if "](" in joined:
+                        issues.append(f"{rel}:{dd_start} markdown link '](' inside $$ block")
+                    if len(re.findall(r"(?<!\\)\*", joined)) >= 2:
+                        issues.append(f"{rel}:{dd_start} multiple '*' inside $$ block (use \\ast)")
+                    u_open = []
+                    for um in re.finditer(r"(?<!\\)_", joined):
+                        co, cc = _cm_underscore_flanks(joined, um.start())
+                        if cc and u_open:
+                            issues.append(f"{rel}:{dd_start} CommonMark flanking '_' pair inside $$ block")
+                            break
+                        if co:
+                            u_open.append(um.start())
+                continue
+            if in_dd:
+                dd_buf.append(line)
+                continue
+            if not s or s.startswith("#") or s.startswith("|") or list_re.match(line):
+                flush()
+                if s and not s.startswith("#"):
+                    cur_start = ln
+                    cur_lines.append(line)
+                    if s.startswith("|"):
+                        flush()
+            else:
+                if not cur_lines:
+                    cur_start = ln
+                cur_lines.append(line)
+        flush()
+        if in_dd:
+            issues.append(f"{rel}:{dd_start} unclosed $$ block")
+
+        for ln, text in blocks:
+            masked = code_re.sub(lambda m: " " * len(m.group(0)), text)
+            masked = link_url_re.sub(lambda m: "]" + " " * (len(m.group(0)) - 1), masked)
+            masked = re.sub(r"\$`[^`]*`\$", lambda m: " " * len(m.group(0)), masked)
+            cells = masked.split("|") if text.lstrip().startswith("|") else [masked]
+            for cell in cells:
+                if len(re.findall(r"(?<!\\)\$", cell)) % 2 != 0:
+                    issues.append(f"{rel}:{ln} unbalanced '$' in paragraph/cell")
+                spans = list(inline_re.finditer(cell))
+                if not spans:
+                    continue
+                for m in spans:
+                    if "](" in m.group(1):
+                        issues.append(f"{rel}:{ln} markdown link '](' inside inline math")
+                    if text.lstrip().startswith("|") and "|" in m.group(1):
+                        issues.append(f"{rel}:{ln} unescaped '|' in table math")
+                openers = []
+                for um in re.finditer(r"(?<!\\)_", cell):
+                    idx = um.start()
+                    co, cc = _cm_underscore_flanks(cell, idx)
+                    si = next((i for i, m in enumerate(spans) if m.start() < idx < m.end()), -1)
+                    if cc and openers:
+                        op_idx, op_si = openers.pop()
+                        if op_si != -1 or si != -1 or any(op_idx < m.start() < idx for m in spans):
+                            issues.append(f"{rel}:{ln} CommonMark '_' emphasis crosses inline math")
+                    elif co:
+                        openers.append((idx, si))
+                math_stars = [
+                    sm.start()
+                    for sm in re.finditer(r"(?<!\\)\*", cell)
+                    if any(m.start() < sm.start() < m.end() for m in spans)
+                ]
+                if len(math_stars) >= 2:
+                    issues.append(f"{rel}:{ln} multiple '*' inside inline math (use \\ast)")
+
+    assert not issues, "GitHub GFM/MathJax rendering hazards detected:\n  " + "\n  ".join(issues)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

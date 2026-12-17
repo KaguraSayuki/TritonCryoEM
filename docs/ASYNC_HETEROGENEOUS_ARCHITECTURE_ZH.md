@@ -27,7 +27,7 @@ $$
 - **吞吐准入下限门控（`mu_min`）**：低功耗共享内存核显（如笔记本 `Radeon 780M`）吞吐不足桌面独显的几十分之一。在工作守恒租约粒度 $c$ 下，尾块失衡上界为 $c / \mu_{\min}$：
 
 $$
-T_{\text{E}} \le \frac{W}{\sum_{p \in \mathcal{P}_{\text{act}}} \mu_p} + \frac{c}{\mu_{\min}}, \qquad \mu_p \ge 0.05 \sum_{q \in \mathcal{P}} \mu_q, \qquad T_{\text{prep}, p} \le 0.20 \cdot T_{\text{step}}
+T_{\text{E}} \le \frac{W}{\sum_{p \in \mathcal{P} _ {\text{act}}} \mu_p} + \frac{c}{\mu_{\min}}, \qquad \mu_p \ge 0.05 \sum_{q \in \mathcal{P}} \mu_q, \qquad T_{\text{prep}, p} \le 0.20 \cdot T_{\text{step}}
 $$
 
 从理论上解释了为何混入极慢设备反而会拉长单步尾延迟。仅满足上述两项门控阈值的节点进入活跃池 $\mathcal{P}_{\text{act}}$；其余设备自动旁路。

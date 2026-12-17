@@ -1,6 +1,6 @@
 # Multi-GPU Cross-Vendor Benchmark Summary
 
-| GPU | Watts | D | Vol (MiB) | In-LLC | Backend | E-step (ms) | M-step (ms) | E (MPose/s) | M (kSlices/s) | E/Watt | E/$1k MSRP | vs T4 (E / M) |
+| GPU | Watts | D | Vol (MiB) | In-LLC | Backend | E-step (ms) | M-step (ms) | E (MPose/s) | M (kSlices/s) | E/Watt | E/\$1k MSRP | vs T4 (E / M) |
 |---|---:|---:|---:|:---:|---|---:|---:|---:|---:|---:|---:|---:|
 | gfx1201 | 292W | 64 | 1.03 | Yes | `pytorch_ref` | 19.686 | 82.277 | 3.33 | 12.45 | 0.011 | 5.56 | 2.48x / 0.75x |
 | gfx1201 | 292W | 64 | 1.03 | Yes | `triton_v1` | 0.778 | 10.483 | 84.28 | 97.68 | 0.288 | 140.70 | 3.67x / 0.18x |

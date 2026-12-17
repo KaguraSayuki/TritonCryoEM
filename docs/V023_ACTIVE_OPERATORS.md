@@ -59,7 +59,7 @@ Task names follow RELION terminology such as [initial model generation](https://
 **Start with one particle image.** Given a 3D reference volume $V$, take the Fourier central slice at orientation $R$, multiply it by the CTF of the image and change its phase according to translation $s$; this gives the predicted image. After the observation is shifted back to the origin, the weighted squared difference between prediction and observation is
 
 $$
-D_n(R,s)=\sum_{k\in\mathcal K} w_{nk}\left|C_{nk}(\mathcal P_R V)_k-Y_{nk}e^{i\phi_k(s)}\right|^2,\qquad
+D_n(R,s)=\sum_{k\in\mathcal K} w_{nk}\left|C_{nk}(\mathcal P_R V) _ k-Y_{nk}e^{i\phi_k(s)}\right|^2,\qquad
 \phi_k(s)=2\pi(k_xs_x+k_ys_y)/D_0,
 $$
 
@@ -77,7 +77,7 @@ $$
 =\lvert F\rvert^2+\lvert Y\rvert^2-2\Re(\bar F Y e^{i\phi}),
 $$
 
-where $F=C_{nk}(\mathcal P_R V)_k$ is the prediction, $Y=Y_{nk}$, $\phi=\phi_k(s)$, the bar denotes complex conjugation and $\Re$ takes the real part. At fixed orientation, comparing translations requires updating only the last, correlation term. When the orientation changes, the template energy $\lvert F\rvert^2$ generally changes as well and cannot be dropped.
+where $F=C_{nk}(\mathcal P_R V) _ k$ is the prediction, $Y=Y_{nk}$, $\phi=\phi_k(s)$, the bar denotes complex conjugation and $\Re$ takes the real part. At fixed orientation, comparing translations requires updating only the last, correlation term. When the orientation changes, the template energy $\lvert F\rvert^2$ generally changes as well and cannot be dropped.
 
 ## 3. Ideas borrowed from tensor index analysis
 
@@ -124,10 +124,10 @@ where $z_n(s)$ is the log marginal likelihood after integrating out the shape co
 
 $$
 h_{n,0}(s)=\sum_{k\in\mathcal K}Y_{nk}C_{nk}w_{nk}T_{0k}e^{i\phi_k(s)}
-=\mathcal F^{-1}_{\mathrm{sum}}\!\left[(Y_{nk}C_{nk}w_{nk})T_{0k}\right](s),
+=\mathcal F_{\mathrm{sum}}^{-1}\!\left\lbrack(Y_{nk}C_{nk}w_{nk})T_{0k}\right\rbrack(s),
 $$
 
-where $\mathcal F^{-1}_{\mathrm{sum}}$ denotes the inverse discrete Fourier transform without division by the number of grid points, coefficients outside the band are set to zero, and $s$ takes the corresponding periodic grid points. Replacing $T_{0k}$ by either component of $t_k$ gives the other two correlation maps. All three share the same $Y_{nk}C_{nk}w_{nk}$. [`_maps` in the code](../triton_cryoem/cnn_center.py) stores only the half spectrum and lets the inverse real FFT supply the conjugate terms, so the phase combinations of every translation with every frequency need not be stored.
+where $\mathcal F_{\mathrm{sum}}^{-1}$ denotes the inverse discrete Fourier transform without division by the number of grid points, coefficients outside the band are set to zero, and $s$ takes the corresponding periodic grid points. Replacing $T_{0k}$ by either component of $t_k$ gives the other two correlation maps. All three share the same $Y_{nk}C_{nk}w_{nk}$. [`_maps` in the code](../triton_cryoem/cnn_center.py) stores only the half spectrum and lets the inverse real FFT supply the conjugate terms, so the phase combinations of every translation with every frequency need not be stored.
 
 The half-spectrum multiplicity must be included explicitly when computing template energies. Let $W_{nk}=\nu_k w_{nk}C_{nk}^2$, with $\nu_k=1+\mathbf 1_{k_x\ne0}$ in the implementation (see Section 2). Then
 
@@ -171,31 +171,31 @@ where $v=v_n(s)$ and $G=G_n$. Exponentiating the right side and integrating over
 **How is a 2D class average estimated from aligned particles?** At each sample point, the observation is multiplied by the CTF and the noise precision and accumulated with class and pose weights, giving the data term $b$; accumulating the squared CTF with the same weights gives the information $W$. Frequencies where the CTF is near zero contribute little. Because polar interpolation couples the frequencies, the code solves, on the retained nonzero band, with preconditioned conjugate gradients (PCG)
 
 $$
-(\mathcal A^*\,\mathrm{diag}(W)\mathcal A+\Lambda)x=\mathcal A^*b,
+(\mathcal A^{\ast}\,\mathrm{diag}(W)\mathcal A+\Lambda)x=\mathcal A^{\ast}b,
 $$
 
-where $x$ is the unknown class-average spectrum, $\Lambda$ the regularization operator, and $\mathrm{diag}(W)$ pointwise multiplication by the weight $W$. $\mathcal A$ samples the class-average spectrum onto polar rings and limits the angular band; $\mathcal A^*$ sends data back to the original grid with the same interpolation weights. Here $b$ and $W$ already include the radial quadrature weights. The spectra of a real image in opposite directions are complex conjugates, so the half-turn mode can combine the two halves of the data into $b_0+\bar b_1$ and the weights into $W_0+W_1$. This still keeps the astigmatic differences of each direction.
+where $x$ is the unknown class-average spectrum, $\Lambda$ the regularization operator, and $\mathrm{diag}(W)$ pointwise multiplication by the weight $W$. $\mathcal A$ samples the class-average spectrum onto polar rings and limits the angular band; $\mathcal A^{\ast}$ sends data back to the original grid with the same interpolation weights. Here $b$ and $W$ already include the radial quadrature weights. The spectra of a real image in opposite directions are complex conjugates, so the half-turn mode can combine the two halves of the data into $b_0+\bar b_1$ and the weights into $W_0+W_1$. This still keeps the astigmatic differences of each direction.
 
 **Why can particles be combined first?** At one polar sample point, expand the squared difference of each aligned observation and sum over the samples of the class:
 
 $$
 \sum_p a_p\lvert C_p u-y_p\rvert^2
-=\underbrace{\sum_p a_p C_p^2}_{W}\lvert u\rvert^2
--2\Re\!\left(\bar u\underbrace{\sum_p a_p C_p y_p}_{b}\right)
+=\underbrace{\sum_p a_p C_p^2} _ {W}\lvert u\rvert^2
+-2\Re\!\left(\bar u\underbrace{\sum_p a_p C_p y_p} _ {b}\right)
 +\sum_p a_p\lvert y_p\rvert^2,
 $$
 
-where $p$ runs over particles and their candidate poses, $a_p$ is the product of posterior probability, noise precision and quadrature weight, $C_p$ and $y_p$ are the CTF and aligned observation at this sample point, and $u$ is the value of $\mathcal A x$ at this point. The last term does not depend on $x$. Summing over all sample points, adding the regularization term $x^*\Lambda x$ and setting the partial derivatives with respect to the real and imaginary parts to zero gives the normal equation above. Each iteration therefore needs only $W$, $b$ and the regularization operator, without re-reading the particles.
+where $p$ runs over particles and their candidate poses, $a_p$ is the product of posterior probability, noise precision and quadrature weight, $C_p$ and $y_p$ are the CTF and aligned observation at this sample point, and $u$ is the value of $\mathcal A x$ at this point. The last term does not depend on $x$. Summing over all sample points, adding the regularization term $x^{\ast}\Lambda x$ and setting the partial derivatives with respect to the real and imaginary parts to zero gives the normal equation above. Each iteration therefore needs only $W$, $b$ and the regularization operator, without re-reading the particles.
 
 **Why is a half turn sufficient?** Let $E$ complete half-turn samples $u$ to $[u,\bar u]$, and let $P$ be the angular band-limiting projection. When the projection kernel is real and even, projecting the full turn equals projecting on the half turn (denoted $P_h$) and then completing, i.e. $PE=EP_h$. Taking adjoints with respect to the real inner product gives
 
 $$
-E^* P\,\mathrm{diag}(W)\,P E u = P_h\big[(W_0 + W_1) P_h u\big], \qquad E^* P b = P_h(b_0 + \bar{b}_1),
+E^{\ast} P\,\mathrm{diag}(W)\,P E u = P_h\big\lbrack(W_0 + W_1) P_h u\big\rbrack, \qquad E^{\ast} P b = P_h(b_0 + \bar{b}_1),
 $$
 
-where subscripts $0$ and $1$ denote the first and second half turns, and $E^*$ conjugates the second half and adds it to the first.
+where subscripts $0$ and $1$ denote the first and second half turns, and $E^{\ast}$ conjugates the second half and adds it to the first.
 
-Derivation: taking the adjoint of $PE=EP_h$ gives $E^*P=P_hE^*$. With $E^*[a,b]=a+\bar b$ (for any two half-turn segments $a$, $b$), $E^*\mathrm{diag}(W)Eu=W_0u+\overline{W_1\bar u}=(W_0+W_1)u$. The last step requires only real weights; the two halves may have different weights.
+Derivation: taking the adjoint of $PE=EP_h$ gives $E^{\ast}P=P_hE^{\ast}$. With $E^{\ast}\lbrack a,b\rbrack=a+\bar b$ (for any two half-turn segments $a$, $b$), $E^{\ast}\mathrm{diag}(W)Eu=W_0u+\overline{W_1\bar u}=(W_0+W_1)u$. The last step requires only real weights; the two halves may have different weights.
 
 **Why can search results be reused?** Rotating an image shifts the angular coordinate of every ring, so the $h$-th angular Fourier coefficient is simply multiplied by $e^{-ih\alpha}$. Reuse requires three conditions: both computations use the same polar grid; $0<4L<A$; and the observation cache contains no radial window used only for the search. The cross and energy terms are inverse-transformed separately, and the radial weights that the solver will apply again are divided out.
 
@@ -275,7 +275,7 @@ where $E_n$ is the observation energy, computed once per particle, and $\tilde Y
 
 `cached_v2` reuses projections, and translations can be processed in any order. The optional `wmma_v2` first estimates lower and upper bounds of the residual with low-precision matrix products: if a candidate's lower bound is already worse than the upper bounds of the $N_{\rm top}$ orientations retained in the block, it is skipped; the remaining candidates are rescored in single precision. When conditions such as a complete frequency disk, device or workspace are not met, the dispatcher falls back to exhaustive search.
 
-For example, suppose a block must retain two orientations and the upper bounds of the residuals at the best translation of three orientations are 5, 7 and 11. The first two orientations are guaranteed to reach a residual of 7 or less, so candidates with lower bound greater than 7 can be skipped, while those with lower bound equal to 7 must still be rescored. In general, let $D^{\rm lo}_{njq}$ and $D^{\rm hi}_{njq}$ be the lower and upper bounds of the residual and $\tau$ the $N_{\rm top}$-th smallest of the values $\min_q D^{\rm hi}_{njq}$ over orientations; the rescoring condition is $D^{\rm lo}_{njq}\le\tau$. As long as the bounds truly enclose the exact values, this pruning never loses a true top-$N_{\rm top}$ orientation.
+For example, suppose a block must retain two orientations and the upper bounds of the residuals at the best translation of three orientations are 5, 7 and 11. The first two orientations are guaranteed to reach a residual of 7 or less, so candidates with lower bound greater than 7 can be skipped, while those with lower bound equal to 7 must still be rescored. In general, let $D_{njq}^{\rm lo}$ and $D_{njq}^{\rm hi}$ be the lower and upper bounds of the residual and $\tau$ the $N_{\rm top}$-th smallest of the values $\min_q D_{njq}^{\rm hi}$ over orientations; the rescoring condition is $D_{njq}^{\rm lo}\le\tau$. As long as the bounds truly enclose the exact values, this pruning never loses a true top-$N_{\rm top}$ orientation.
 
 - **Error analysis**
   - Construction of the `wmma_v2` error bounds: $E_n$ is kept in FP32; inner products are row-scaled, rounded to FP16 and accumulated in FP32; the rounding error is bounded by the Cauchy–Schwarz inequality, and the safety margin is widened accordingly.
@@ -382,10 +382,10 @@ Both terms are distributed to the eight neighboring voxels with trilinear interp
 For example, if a sample point lies 0.2, 0.3 and 0.5 grid units from the lower corner of its cell along the three axes, the weight of that corner is $0.8\times0.7\times0.5=0.28$, and the weights of the eight corners sum to 1. If the frequency has to be folded back into the stored half spectrum, the complex residual is conjugated and the real weight is unchanged.
 
 $$
-P^{\rm raw}_k=\sum_t m_t\lvert r_{tk}\rvert^2,\qquad S_t=\sum_{k\ne0}w_k\left(2\Re(\bar U_{tk}F_{tk})-\lvert F_{tk}\rvert^2\right),
+P_k^{\rm raw}=\sum_t m_t\lvert r_{tk}\rvert^2,\qquad S_t=\sum_{k\ne0}w_k\left(2\Re(\bar U_{tk}F_{tk})-\lvert F_{tk}\rvert^2\right),
 $$
 
-where $P^{\rm raw}_k$ is the residual power before compensation for translation variance, and $S_t$ the fit score with the observation-energy constant omitted.
+where $P_k^{\rm raw}$ is the residual power before compensation for translation variance, and $S_t$ the fit score with the observation-energy constant omitted.
 
 **Why can the gradient be averaged first while the power needs an extra term?** At fixed orientation the gradient is linear in the observation (plus a fixed prediction term), so the mean observation can be substituted directly. The power is different: writing each observation as mean plus deviation,
 
@@ -406,7 +406,9 @@ The caller of Op-4 therefore adds back $\lvert Y_{nk}\rvert^2-\lvert\mathbb E_q 
 - **Error analysis**
   - **Total-weight conservation identity.** Under three conditions—exact arithmetic; the band lies entirely inside the 3D grid so that interpolation stays in bounds; and 2D samples use the independent half spectrum with the DC term removed—
 
-    $$\sum_v \nu_v d_v=2\sum_t\sum_{k\ne0}m_t w_k C_{nk}^2,$$
+    $$
+    \sum_v \nu_v d_v=2\sum_t\sum_{k\ne0}m_t w_k C_{nk}^2,
+    $$
 
     where $v$ is the voxel index, $d_v$ the row sum of the normal-equation matrix, and $\nu_v$ the 3D half-spectrum multiplicity (1 on the $k_x=0$ plane, 2 elsewhere). The factor 2 arises because each nonzero frequency of the independent half spectrum represents both itself and its conjugate, both of which fall into the full 3D spectrum; on the left, $\nu_v$ restores the stored half of the 3D spectrum to the full spectrum; trilinear weights sum to 1, so both sides equal the total weight on the full spectrum. This identity is used to check that the total weight is consistent before and after back-projection.
   - The reference is an independent CPU FP64 implementation over five sizes ($r=8\ldots22.869$, 480 poses). The $e_2$ of the 4 outputs—gradient, denominator, residual power and pose scores—is $2.40\text{–}2.68\times10^{-8}$. The old PyTorch implementation gives $1.49\text{–}2.96\times10^{-7}$, a per-size ratio of about 6–11. The `fused` and `auto` paths are element-wise identical on all four outputs at all five sizes.
@@ -558,8 +560,8 @@ where $p_{tq}$ is the joint posterior probability of orientation $t$ and transla
 The following two terms are placed back onto the 3D frequency grid along the central slice with the interpolation weights:
 
 $$
-\underbrace{w_k C_{nk}Y_{nk}e^{i\phi_k(s_n)}M_{tk}}_{\text{weighted observation}},\qquad
-\underbrace{w_k C_{nk}^2\rho_t}_{\text{accumulated weight}},
+\underbrace{w_k C_{nk}Y_{nk}e^{i\phi_k(s_n)}M_{tk}} _ {\text{weighted observation}},\qquad
+\underbrace{w_k C_{nk}^2\rho_t} _ {\text{accumulated weight}},
 $$
 
 where the first term enters the reconstruction numerator and the second the denominator, corresponding to the data and weight arrays of the RELION back-projector.
@@ -632,7 +634,7 @@ Conditions: no pose prior, translation prior or external reference (`prior_pose/
 | Phase 1 ($C_1$, white-noise initialization, `128³`) | 730 steps, $V=512\to3072$, compact partitioned HT gradient | `277.63` | 9.7% | Builds a low-frequency 80S initial model without priors |
 | Phase 2 (global polar) | `global_1..3` (two half sets independent) | `448.75` | 15.6% | Half 1: `200.40 s`; Half 2: `248.36 s` |
 | Phase 3 (local refinement, `128³→360³`) | `local_1..6`, paired local cone + double-precision back-projection | `627.32` | 21.8% | Unmasked resolution: `11.57 → 7.58 → — → 3.90 → 3.78 → 3.78 Å` (no valid 0.143 crossing in round 3) |
-| Final refinement + 1D CtfRefine + post-processing | Symmetric paired 1D defocus + Guinier sharpening and mask correction | `218.21` | 7.6% | Unmasked `3.649 Å`; $\mathrm{FSC}_{\mathrm{true},0.143}$ = `3.119 Å` ($B_{\rm G}=-119.4\text{ Å}^2$) |
+| Final refinement + 1D CtfRefine + post-processing | Symmetric paired 1D defocus + Guinier sharpening and mask correction | `218.21` | 7.6% | Unmasked `3.649 Å`; $\mathrm{FSC_{true,0.143}}$ = `3.119 Å` ($B_{\rm G}=-119.4\text{ Å}^2$) |
 | End-to-end total | — | `2,873.47` (`47m 53s`) | 100% | Peak memory `4.08 GiB` |
 
 Map-to-model check: after rigid-body fitting to `3J79+3J7A`, the map-to-model FSC is `2.69 Å` at the 0.143 threshold. The available rigid-body fit report does not give the resolution at 0.5. The median local CC over 774 aromatic rings is 0.768.

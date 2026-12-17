@@ -36,7 +36,7 @@ $$
 Nodes below threshold are gated off automatically. Under a work-conserving pull lease of granularity $c$ views, excluding low-throughput (`mu_p < mu_min`) devices bounds the final-chunk tail imbalance by $c / \mu_{\min}$ (plus dispatch overhead):
 
 $$
-T_{\text{E}} \le \frac{W}{\sum_{p \in \mathcal{P}_{\text{act}}} \mu_p} + \frac{c}{\mu_{\min}}, \qquad B_p \le \left\lfloor \frac{\eta_{\text{mem}} M_p}{m_{\text{tile}}} \right\rfloor
+T_{\text{E}} \le \frac{W}{\sum_{p \in \mathcal{P} _ {\text{act}}} \mu_p} + \frac{c}{\mu_{\min}}, \qquad B_p \le \left\lfloor \frac{\eta_{\text{mem}} M_p}{m_{\text{tile}}} \right\rfloor
 $$
 
 where $m_{\text{tile}}$ is the per-tile VRAM footprint — explaining formally why adding a slow iGPU can worsen step makespan despite adding nominal FLOP/s. Admitted nodes size local tiles to $B_p$, receive initial shards $w_p$ $\propto$ $\mu_p$, and steal fine tail leases when shared lab machines experience background load. Because CUDA Tensor Cores and RDNA 4 WMMA group `FP16` FMAs differently on near-tied `Top-B` poses, every lease logs `(epoch, lease_id, worker_id, isa_p)` for deterministic replay.
@@ -89,7 +89,7 @@ By contrast, online/incremental Subset-EM and multi-class `Class3D` SGD update 3
 Each worker retains its deterministic `FP32` rounding residual in `FP64`:
 
 $$
-\Delta_p^{(e)} = \mathrm{fl}_{32}\left(\delta A_p^{(e)} + e_p^{(e-1)}\right), \qquad e_p^{(e)} = \left(\delta A_p^{(e)} + e_p^{(e-1)}\right) - \mathrm{ext}_{64}\left(\Delta_p^{(e)}\right)
+\Delta_p^{(e)} = \mathrm{fl_{32}}\left(\delta A_p^{(e)} + e_p^{(e-1)}\right), \qquad e_p^{(e)} = \left(\delta A_p^{(e)} + e_p^{(e-1)}\right) - \mathrm{ext_{64}}\left(\Delta_p^{(e)}\right)
 $$
 
 $$
