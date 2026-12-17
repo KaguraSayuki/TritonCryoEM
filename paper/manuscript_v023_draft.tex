@@ -1,0 +1,790 @@
+\documentclass[9pt,twocolumn,a4paper]{extarticle}
+
+% =============================================================================
+% TritonCryoEM v0.2.3 -- Publication-Quality Preprint Manuscript Draft
+% Target Venues: Nature Methods / bioRxiv
+% =============================================================================
+\usepackage{iftex}
+\ifTUTeX
+  \usepackage{newtxtext,newtxmath}
+  \usepackage{fontspec}
+  \setsansfont{texgyreheros-regular.otf}[
+    BoldFont=texgyreheros-bold.otf,
+    ItalicFont=texgyreheros-italic.otf,
+    BoldItalicFont=texgyreheros-bolditalic.otf,
+    Scale=0.88
+  ]
+  \setmonofont{texgyrecursor-regular.otf}[
+    BoldFont=texgyrecursor-bold.otf,
+    ItalicFont=texgyrecursor-italic.otf,
+    BoldItalicFont=texgyrecursor-bolditalic.otf,
+    Scale=0.84
+  ]
+\else
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage{newtxtext,newtxmath}
+  \usepackage[scaled=0.88]{helvet}
+  \usepackage[scaled=0.86]{inconsolata}
+\fi
+\usepackage[english]{babel}
+\usepackage[margin=1.48cm,top=1.82cm,bottom=1.78cm,headheight=18pt]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage[table]{xcolor}
+\usepackage{amsmath}
+\usepackage{siunitx}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+% --- Color Palette (Dopely Retro Blues) ---
+\definecolor{retroblue}{HTML}{004B87}
+\definecolor{steelaccent}{HTML}{2E6A9B}
+\definecolor{tealaccent}{HTML}{2A7B76}
+\definecolor{amberaccent}{HTML}{C78A49}
+\definecolor{darkslate}{HTML}{1E242B}
+\definecolor{mutedgray}{HTML}{52606D}
+\definecolor{abstractbg}{HTML}{F2F7FB}
+\definecolor{zebrabg}{HTML}{F6F9FC}
+\definecolor{highlightrow}{HTML}{E6F2FA}
+\definecolor{borderblue}{HTML}{B7D0E8}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=retroblue,
+  citecolor=retroblue,
+  urlcolor=steelaccent,
+  pdftitle={TritonCryoEM: Tensor-Compiled GPU Operators, Factorized Reconstruction, and Native RELION Integration for Single-Particle Cryo-EM},
+  pdfauthor={Gongyu Liu and Ziyang Zhang}
+}
+
+% --- Column, Spacing & Paragraph Tuning ---
+\setlength{\columnsep}{0.56cm}
+\setlength{\parskip}{2.6pt}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{1.4em}
+\tolerance=800
+\pretolerance=150
+\hyphenpenalty=50
+\exhyphenpenalty=50
+\relpenalty=350
+\binoppenalty=450
+\hbadness=1500
+% Hyphenation-friendly em-dash and slash for narrow two-column English prose
+\newcommand{\md}{\nobreak\hspace{0pt}---\hspace{0pt}}
+\newcommand{\slsh}{\nobreak\hspace{0pt}/\hspace{0pt}}
+% Allow floats to coexist gracefully with two-column text (avoid float-only pages)
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\bottomfraction}{0.80}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.75}
+\renewcommand{\dbltopfraction}{0.88}
+\renewcommand{\dblfloatpagefraction}{0.75}
+
+% --- Section Heading Styling ---
+\titleformat{\section}
+  {\sffamily\bfseries\fontsize{10.5}{12.5}\selectfont\color{retroblue}\raggedright}
+  {\thesection.}{0.5em}{}[\vspace{-4pt}\color{borderblue}\rule{\columnwidth}{0.6pt}]
+\titlespacing*{\section}{0pt}{10pt}{4.5pt}
+
+\titleformat{\subsection}
+  {\sffamily\bfseries\fontsize{9.2}{11.2}\selectfont\color{darkslate}\raggedright}
+  {\thesubsection}{0.45em}{}
+\titlespacing*{\subsection}{0pt}{7.5pt}{2.5pt}
+
+\titleformat{\paragraph}[runin]
+  {\sffamily\bfseries\fontsize{8.8}{10.8}\selectfont\color{steelaccent}}
+  {}{0em}{}[.\hspace{0.55em}]
+\titlespacing*{\paragraph}{0pt}{5pt}{0pt}
+
+% --- Captions ---
+\captionsetup{
+  font={footnotesize,sf},
+  labelfont={bf,color=retroblue},
+  labelsep=period,
+  skip=5pt
+}
+
+% --- Running Header / Footer ---
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{borderblue}\leaders\hrule height \headrulewidth\hfill}}
+\fancyhead[L]{\sffamily\scriptsize\color{mutedgray}\textbf{TritonCryoEM (\texttt{v0.2.3})} $\cdot$ Vendor-Neutral Triton Cryo-EM Operators \& Reconstruction}
+\fancyhead[R]{\sffamily\scriptsize\color{mutedgray}Liu \& Zhang (2026)}
+\fancyfoot[R]{\sffamily\footnotesize\color{mutedgray}\thepage}
+
+\fancypagestyle{firstpage}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \fancyfoot[L]{\sffamily\scriptsize\textcolor{mutedgray}{Manuscript draft formatted for \textbf{Nature Methods} / \textbf{bioRxiv} $\cdot$ MIT Open-Source Release \texttt{v0.2.3}}}
+  \fancyfoot[R]{\sffamily\footnotesize\textcolor{mutedgray}{\thepage}}
+}
+
+% === Verified Experimental Constants ===
+% v0.2.3 De novo EMPIAR-10028 80S Ribosome (C1, 93,396 particles)
+\newcommand{\BlindParticles}{93,396}
+\newcommand{\BlindWallSec}{2,873.5}
+\newcommand{\BlindWallMin}{47~min~53~s}
+\newcommand{\BlindPeakVRAM}{4.08}
+\newcommand{\BlindFSCTrue}{3.119}
+\newcommand{\BlindFSCTrueShort}{3.12}
+\newcommand{\BlindFSCUnmasked}{3.649}
+\newcommand{\BlindBAuto}{-119.4}
+\newcommand{\BlindModelFSC}{3.692}
+\newcommand{\BlindModelFSCShort}{3.69}
+\newcommand{\BlindCCMask}{0.6625}
+\newcommand{\BlindAromCC}{0.768}
+
+% Cross-platform EMPIAR-10028 Reproduction (RTX 5090 & Radeon 780M + CPU)
+\newcommand{\RTXWallSec}{1,257.8}
+\newcommand{\RTXWallMin}{20~min~58~s}
+\newcommand{\RTXSpeedup}{2.28$\times$}
+\newcommand{\RTXPeakAlloc}{3.87}
+\newcommand{\RTXPeakProcMiB}{7,522}
+\newcommand{\RTXFSCTrue}{3.121}
+\newcommand{\RTXFSCUnmasked}{3.650}
+\newcommand{\RTXBAuto}{-119.5}
+\newcommand{\APUWallSec}{45,728.6}
+\newcommand{\APUWallHr}{12.7~h}
+\newcommand{\APUCleanSec}{43,991.9}
+\newcommand{\APUPeakAlloc}{4.06}
+\newcommand{\APUFSCTrue}{3.123}
+\newcommand{\APUFSCUnmasked}{3.650}
+\newcommand{\APUBAuto}{-119.6}
+
+% v0.2.3 De novo EMPIAR-10786 Class A GPCR (C1, 59,926 particles)
+\newcommand{\GPCRParticles}{59,926}
+\newcommand{\GPCRComputeSec}{2,072.9}
+\newcommand{\GPCRComputeMin}{34~min~33~s}
+\newcommand{\GPCRTotalMin}{35~min~01~s}
+\newcommand{\GPCRPeakVRAM}{3.77}
+\newcommand{\GPCRFSCTrue}{3.584}
+\newcommand{\GPCRFSCTrueShort}{3.58}
+\newcommand{\GPCRFSCUnmasked}{4.163}
+\newcommand{\GPCRBAuto}{-67.6}
+\newcommand{\GPCROracle}{3.401}
+\newcommand{\GPCREMDCC}{0.848}
+\newcommand{\GPCREMDFSC}{3.56}
+\newcommand{\GPCRModelFSC}{4.24}
+\newcommand{\GPCRModelCC}{0.624}
+\newcommand{\GPCRAromCC}{0.647}
+
+% v0.2.3 4-px Shift-Perturbed EMPIAR-10335 Streptavidin (D2, 11,402 particles)
+\newcommand{\StrepParticles}{11,402}
+\newcommand{\StrepComputeSec}{448.7}
+\newcommand{\StrepComputeMin}{7~min~29~s}
+\newcommand{\StrepFSCNative}{2.639}
+\newcommand{\StrepFSCNativeShort}{2.64}
+\newcommand{\StrepFSCOver}{2.649}
+\newcommand{\StrepFSCOverShort}{2.65}
+\newcommand{\StrepModelFSC}{2.930}
+\newcommand{\StrepModelFSCShort}{2.93}
+\newcommand{\StrepCCMask}{0.807}
+\newcommand{\StrepAromCC}{0.847}
+
+\begin{document}
+\thispagestyle{firstpage}
+
+% =============================================================================
+% FULL-WIDTH TITLE BLOCK & ABSTRACT
+% =============================================================================
+\twocolumn[
+\begin{@twocolumnfalse}
+
+\vspace*{-0.65cm}
+{\sffamily\scriptsize\bfseries\textcolor{tealaccent}{METHODOLOGY PREPRINT DRAFT} \quad\textcolor{borderblue}{|}\quad \sffamily\scriptsize\textcolor{mutedgray}{Structural Biology $\cdot$ Computational Biophysics $\cdot$ GPU Tensor Compilation}}
+\vspace{0.25cm}
+
+{\raggedright\sffamily\fontsize{16.0}{19.5}\selectfont\bfseries\color{darkslate}%
+TritonCryoEM: Vendor-Neutral Tensor-Compiled GPU Operators, Factorized Reconstruction, and Native RELION Integration for Single-Particle Cryo-EM\par}
+\vspace{0.28cm}
+
+{\raggedright\sffamily\normalsize\color{darkslate}%
+\textbf{Gongyu Liu}\textsuperscript{1,*} \quad and \quad \textbf{Ziyang Zhang}\textsuperscript{2}\par}
+\vspace{0.12cm}
+
+{\raggedright\sffamily\footnotesize\color{mutedgray}%
+\textsuperscript{1}Independent Researcher, Beijing, China (ORCID: \href{https://orcid.org/0009-0003-3700-0290}{0009-0003-3700-0290}).\quad
+\textsuperscript{2}Department of Chemistry, Southern University of Science and Technology, Shenzhen 518055, China (ORCID: \href{https://orcid.org/0009-0005-4728-923X}{0009-0005-4728-923X}).\quad
+\textsuperscript{*}Correspondence: \href{mailto:m1yahanya.yu@gmail.com}{\texttt{m1yahanya.yu@gmail.com}}.\par}
+\vspace{0.08cm}
+
+{\raggedright\sffamily\scriptsize\color{mutedgray}%
+\textbf{Code (MIT, \texttt{v0.2.3}):} \href{https://github.com/M1yahanya-Yu/TritonCryoEM}{\texttt{github.com/M1yahanya-Yu/TritonCryoEM}} \quad$\cdot$\quad
+\textbf{Software DOI:} \href{https://doi.org/10.5281/zenodo.25093950}{\texttt{10.5281/zenodo.25093950}} \quad$\cdot$\quad
+\textbf{Deposited Maps \& Reports DOI:} \href{https://doi.org/10.5281/zenodo.25140511}{\texttt{10.5281/zenodo.25140511}}\par}
+\vspace{0.26cm}
+
+% Abstract Box
+\noindent\colorbox{abstractbg}{%
+\begin{minipage}{\dimexpr\textwidth-2\fboxsep\relax}
+\vspace{0.16cm}
+\hspace{0.12cm}\begin{minipage}{\dimexpr\textwidth-2\fboxsep-0.24cm\relax}
+{\sffamily\bfseries\small\color{retroblue}Abstract}\vspace{0.1cm}
+
+\small\noindent
+Three-dimensional Fourier expectation--maximization in single-particle cryo-EM is bounded by irregular memory bandwidth and cache locality, yet mainstream suites rely on vendor-specific CUDA binaries or modular C++ extensions that spill 4D slice buffers, serialize on low-frequency atomics, and demand high-memory workstations. Here we present TritonCryoEM (\texttt{v0.2.3}), an open-source pure-Python\slsh Triton GPU operator library, factorized reconstruction workflow, and native RELION~3.0--5 integration requiring no C++ compilation. Fusing Morton-ordered slicing, Cartesian astigmatic CTF evaluation, and register-tiled scoring eliminates 4D buffers ($25.16\text{ GiB} \to 486.5\text{ MiB}$ at $D=320$) and accelerates E-step pose search 40.8$\times$--57.5$\times$ over PyTorch on AMD RX~9070~XT (16~GB) and 22.1$\times$--43.6$\times$ on NVIDIA RTX~5090; lock-free $O(N\cdot D^2)$ CSR brick gathering accelerates M-step backprojection 10.1$\times$--11.6$\times$ on RX~9070~XT with exact adjointness ($\varepsilon_{\mathrm{pair}} \le 9.25\times 10^{-8}$) and $1024^3$ scaling within 7.54~GiB VRAM. Eight factorized operators plus GPU rank-5 annular micelle suppression reconstruct asymmetric 80S ribosomes (EMPIAR-10028, \BlindFSCTrueShort~\AA, \BlindWallMin, \BlindPeakVRAM~GiB), a detergent-solubilized Class~A GPCR (EMPIAR-10786, \GPCRFSCTrueShort~\AA, \GPCRComputeMin, \GPCRPeakVRAM~GiB), and 4~px shift-perturbed 52~kDa streptavidin (EMPIAR-10335, \StrepFSCNativeShort~\AA, \StrepComputeMin) on one 16~GB GPU. Without kernel edits, independent 80S replication agrees within 0.010~\AA\ on RTX~5090 (\RTXWallMin, \RTXSpeedup, \RTXFSCTrue~\AA) and Radeon~780M iGPU with CPU continuation (\APUFSCTrue~\AA).
+\end{minipage}
+\vspace{0.16cm}
+\end{minipage}%
+}
+\vspace{0.32cm}
+
+\end{@twocolumnfalse}
+]
+
+% =============================================================================
+% 1. INTRODUCTION
+% =============================================================================
+\section{Introduction}
+
+Single-particle cryo-electron microscopy (cryo-EM) routinely resolves macromolecular complexes to near-atomic resolution through iterative empirical-Bayes expectation--maximization (EM) in 3D Fourier space \cite{scheres2012jmb,scheres2012relion,cheng2015primer,punjani2017cryosparc}. Across every stage of single-particle reconstruction\md reference-free 2D classification, \textit{ab initio} 3D modeling from white noise, global orientation search, local pose and per-particle defocus refinement, and weighted 3D backprojection\md computational throughput is dominated by irregular single-precision (FP32) Fourier central-slice interpolation, Hermitian half-space ($k_x \ge 0$) folding, astigmatic contrast transfer function (CTF) modulation, and non-uniform 3D Fourier gridding. Unlike dense low-precision matrix multiplication in deep learning, 3D Fourier cryo-EM is fundamentally bounded by off-chip memory bandwidth and on-chip cache locality, as reflected in commercial workstation sizing guidelines \cite{cryosparcv5hw2026}.
+
+Current cryo-EM software faces three compounding engineering and algorithmic barriers. First, mature production suites impose steep hardware-provisioning, vendor-lock-in, and maintenance overhead: cryoSPARC ships as closed-source precompiled NVIDIA-only CUDA binaries \cite{punjani2017cryosparc,cryosparcv5hw2026}, whereas supporting heterogeneous GPU backends in RELION requires maintaining tens of thousands of lines of specialized C++, CUDA, HIP, and SYCL code across separate compiler toolchains \cite{kimanius2016relion2,burt2024relion5}. Moreover, workstation specifications recommended for cryoSPARC and RELION commonly call for GPUs with $\ge 24\text{ GB}$ VRAM paired with 128--512~GB of host DRAM to accommodate large box sizes, concurrent jobs, or in-memory particle pre-reading \cite{cryosparcv5hw2026}; as surging AI data-center demand and high-bandwidth memory (HBM) wafer reallocation have sharply driven up server\slsh desktop DRAM and high-VRAM GPU prices, the capital cost of meeting those memory thresholds has escalated substantially for academic laboratories. Second, modern PyTorch-based differentiable cryo-EM frameworks \cite{zhong2021cryodrgn,levy2022cryoai,levy2022cryofire,kimanius2022sparse} rely on hand-written C++\slsh CUDA projection extensions such as \texttt{warpem/torch-projectors} \cite{tegunov2026torchprojectors}. Because modular projection APIs expose explicit tensor boundaries ($\mathcal{P}: V \mapsto S$) for autograd, evaluating $N$ particles against $M$ orientations forces either allocating prohibitive 4D \texttt{[N, M, D, H]} slice buffers ($25.16\text{ GiB}$ at $D=320, N=1,024, M=64$) or chunked Python loops that repeatedly spill intermediate 2D slices to DRAM before invoking separate CTF and residual kernels; simultaneously, scatter-based M-step backprojection ($\mathcal{P}^*$) triggers severe floating-point \texttt{atomicAdd} serialization at the zero-frequency direct-current (DC, $k=0$) sphere core where all central slices intersect \cite{strelak2019gpu}. Third, moving from isolated projection primitives to complete reconstruction workflows exposes higher-level algorithmic and biophysical bottlenecks: brute-force pose--shift search recomputes identical slices and CTFs across candidate translations, naive global polar scoring explicitly allocates dense 3D score tensors before normalization, per-pose backprojection scatters identical 3D interpolation stencils repeatedly across shifts, low signal-to-noise ratio (SNR) small proteins suffer severe class-center drift during reference-free 2D classification, and detergent micelles surrounding membrane proteins dominate low-resolution alignment energy unless explicitly suppressed.
+
+Block-level Python GPU compilers such as OpenAI Triton \cite{tillet2019triton} JIT-compile single-source Python kernels into native AMD ROCm and NVIDIA CUDA machine code without C++ compilation. Although Triton has accelerated dense attention in protein structure prediction \cite{scalefold2024}, benchmarks have begun evaluating automated GPU kernel synthesis \cite{geak2025,gpuphysbench2026}, and recent demonstrations have shown autonomous AI agents writing custom GPU-native Python code to solve well-behaved symmetric cryo-EM targets \cite{cryoanalysisbench2026}, non-uniform 3D Fourier cryo-EM imposes strict physical and numerical invariants\md exact discrete real inner-product adjointness, Hermitian boundary consistency, absolute handedness preservation, and independent half-map gold-standard statistical isolation\md whose violation silently corrupts reconstructions or inflates resolution estimates \cite{rosenthal2003optimal,chen2013fsc}.
+
+Here we introduce TritonCryoEM (\texttt{v0.2.3}), an open-source, pure-Python\slsh Triton GPU operator library, factorized single-particle reconstruction workflow, and full RELION~3.0--5 integration (\texttt{triton-\allowbreak cryoem-\allowbreak relion}). Under checksum-locked numerical verification, TritonCryoEM unifies three components in one codebase: (i) fused core E-step and lock-free $O(N \cdot D^2)$ compressed sparse row (CSR) brick-gather M-step primitives verified for exact discrete adjointness, zero register spilling, scaling up to native $1024^3$ boxes within 7.54~GiB VRAM, and cross-vendor execution across AMD ROCm and NVIDIA CUDA; (ii) eight factorized workflow operators across Stage~0--Phase~3 plus a Friedel-real GPU low-rank (rank-5) annular micelle-suppression operator ($\Pi_n$) for membrane proteins (Fig.~\ref{fig:workflow}); and (iii) zero-C++ RELION External job and \texttt{--external\_\allowbreak reconstruct} integration exposing all \texttt{v0.2.3} workflows directly inside standard RELION projects. We validate the full system across three diverse experimental cryo-EM benchmarks on a single consumer AMD Radeon RX~9070~XT (16~GB)\md a $\sim$4.2~MDa asymmetric 80S ribosome (EMPIAR-10028, \BlindParticles\ particles, $C_1$, \textit{ab initio} to \BlindFSCTrueShort~\AA\ in \BlindWallMin), a $\sim$135~kDa Class~A GPCR membrane-protein complex in a $\sim$50~kDa detergent micelle (EMPIAR-10786, \GPCRParticles\ particles, $C_1$, \textit{ab initio} to \GPCRFSCTrueShort~\AA\ in \GPCRComputeMin\ pure compute), and a 52~kDa streptavidin tetramer (EMPIAR-10335, \StrepParticles\ particles, $D_2$, controlled 4~px shift perturbation to \StrepFSCNativeShort~\AA\ in \StrepComputeMin\ across Phases~1--3)\md and demonstrate independent cross-vendor reproducibility of the full \BlindParticles-particle 80S reconstruction on a flagship NVIDIA RTX~5090 (CUDA~12.8 and~13.0, zero numerical kernel edits, \RTXWallMin, \RTXFSCTrue~\AA) and an integrated AMD Radeon~780M GPU (iGPU) with verified Ryzen~7~8745H CPU continuation (\APUFSCTrue~\AA).
+
+% =============================================================================
+% 2. RESULTS
+% =============================================================================
+\section{Results}
+
+% --- FIGURE 1: WORKFLOW ---
+\begin{figure*}[t!]
+\centering
+\includegraphics[width=\textwidth]{fig1_v023_workflow_en.png}
+\caption{\textbf{TritonCryoEM \texttt{v0.2.3} single-particle reconstruction workflow and its eight factorized operators.} Starting from extracted particle Fourier half-spectra and per-particle CTF parameters, reconstruction proceeds sequentially through Stage~0 (\textit{analytic particle recentering} $\to$ \textit{half-turn polar 2D class update}), Phase~1 (\textit{slice-shared global pose--shift search} and \textit{shift-marginalized orientation sampler} $\to$ \textit{support-bounded stochastic gradient descent (SGD) accumulator}), Phase~2 (\textit{four-quadrant polar-ring global scorer} $\to$ \textit{shift-factorized FP64 backprojector}), and Phase~3 (\textit{symmetric-paired local pose and 1D defocus scorer}, optionally coupled with the Friedel-real rank-5 annular micelle-suppression operator $\Pi_n$ for membrane proteins $\to$ \textit{shift-factorized FP64 backprojector}). All stages are directly callable from RELION~3.0--5 External jobs via \texttt{triton-\allowbreak cryoem-\allowbreak relion}; formulas and Triton implementations are independent of RELION C++ code.}
+\label{fig:workflow}
+\end{figure*}
+
+\subsection{Core operator fusion, lock-free CSR backprojection, \texorpdfstring{$1024^3$}{1024\textasciicircum 3} scaling, and three-platform kernel comparison}
+
+To eliminate intermediate off-chip DRAM traffic and DC-origin atomic write contention without C++ extensions, TritonCryoEM's core E-step and M-step kernels reorganize Fourier slicing and backprojection around register-resident tiling and brick-exclusive sparse gathering (Fig.~\ref{fig:core_arch}). In the E-step, valid 2D frequency coordinates inside the circular resolution cutoff are reordered along a 2D Morton (Z-order) space-filling curve so adjacent GPU lanes query spatially proximate 3D lattice corners from the on-chip last-level cache (LLC). Candidate reference slices are interpolated once per orientation $M$ into a compact stream \texttt{[M, 2, K\_p]} and paired against pre-modulated per-particle features \texttt{[N, 3, K\_p]}\md incorporating precomputed 8-parameter Cartesian quadratic astigmatic CTFs and compile-time optional in-plane shift phases\md inside \texttt{[16$\times$32]} register tiles to emit the \texttt{[N, M]} score matrix directly without explicitly allocating 4D slice buffers. In the M-step, rather than incurring \texttt{atomicAdd} serialization at $k=0$ or prohibitive $O(N \cdot D^3)$ naive voxel scanning, the 3D Fourier half-space is partitioned into $4 \times 4 \times 4$ voxel bricks; each slice enumerates intersecting bricks along the two non-dominant axes of its plane normal in $O(N \cdot D^2)$ work to build a CSR brick-to-slice index, allowing a single 64-thread workgroup to accumulate one $4^3$ brick exclusively in registers with zero floating-point atomic writes inside the volume.
+
+% --- FIGURE 2: CORE OPERATOR ARCHITECTURE ---
+\begin{figure*}[t!]
+\centering
+\includegraphics[width=0.96\textwidth]{fig2_v023_core_em_en.png}
+\caption{\textbf{Core E-step fusion and lock-free CSR M-step architecture versus modular Fourier projection pipelines.} \textbf{(a)} Conventional modular E-step pipelines spill intermediate 2D slices to global DRAM before invoking separate CTF and $L_2$ reduction kernels ($25.16\text{ GiB}$ full 4D tensor at $D=320, N=1,024, M=64$; $256.5\text{ GiB}$ at $D=1024$). \textbf{(b)} TritonCryoEM's compact slice-tiled E-step samples the on-chip cache-resident $1\times$ half-volume along a 2D Morton curve into $M$ shared orientation streams ($O(NK+MK)$ memory), fuses precomputed 8-parameter Cartesian astigmatic CTF and optional shifts inside \texttt{[16$\times$32]} register tiles, and emits a $256\text{ KiB}$ score matrix directly with zero VGPR spills. \textbf{(c)} Conventional scatter M-steps serialize on global FP32 \texttt{atomicAdd} at the DC ($k=0$) spherical core. \textbf{(d)} TritonCryoEM's $O(N \cdot D^2)$ plane-to-brick CSR gather assigns each $4^3$ voxel brick exclusively to a 64-thread workgroup, achieving zero floating-point atomics inside the 3D volume.}
+\label{fig:core_arch}
+\end{figure*}
+
+Under our checksum-locked synthetic verification suite (chiral asymmetric multi-Gaussian phantom, $N=1,024$ astigmatic noisy particles at $\mathrm{SNR}=0.2$, $M=64$ candidate $SO(3)$ poses), TritonCryoEM~V2 achieves 100.00\% exact handedness-preserving $SO(3)$ pose recovery ($\theta_{\mathrm{err}} = 0.0000^\circ$) and identical 3D Fourier shell correlation ($\mathrm{FSC}_{0.143} = 0.969\text{--}0.988$ Nyquist) across $D \in \{64, 128, 192, 256, 320\}$ on all three evaluated platforms: a consumer AMD Radeon RX~9070~XT (16~GB GDDR6, RDNA~4 \texttt{gfx1201}, 64~MiB Infinity Cache), a flagship NVIDIA GeForce RTX~5090 (32~GB GDDR7, Blackwell \texttt{sm\_120}, 96~MiB L2), and an integrated AMD Radeon~780M iGPU (12 compute units, RDNA~3 \texttt{gfx1103} sharing system RAM; Table~\ref{tab:core_scaling}, Fig.~\ref{fig:cross_platform}a). GPU FP32 adjointness on RX~9070~XT satisfies the discrete real inner-product identity $\langle \mathcal{P}V, Y \rangle_{\mathbb{R},2} = \langle V, \mathcal{P}^*Y \rangle_{\mathbb{R},3}$ with correlated-pair error $\varepsilon_{\mathrm{pair}} = 9.25 \times 10^{-8}$ for trilinear interpolation and $\varepsilon_{\mathrm{pair}} = 3.52 \times 10^{-8}$ for $1\times$ Catmull--Rom tricubic interpolation (more than two orders of magnitude tighter than the $10^{-5}$ tolerance), with zero $k_x=0$ Hermitian plane discrepancy; applying the same mathematical check also identified a previously undocumented factor-of-2 self-conjugate boundary omission in upstream \texttt{torch-projectors v0.13.1}.
+
+On RX~9070~XT, compact slice-tiled fusion accelerates E-step pose search by 40.8$\times$--57.5$\times$ over reference PyTorch (and 1.85$\times$--2.29$\times$ over direct-volume Triton~V1) across $D=64\text{--}320$, reaching $1.207\text{ ms}$ at $D=128$, $2.267\text{ ms}$ at $D=192$, and $6.779\text{ ms}$ at $D=320$ ($486.5\text{ MiB}$ peak E-step allocation versus $25.16\text{ GiB}$ for an unfused 4D buffer; Table~\ref{tab:core_scaling}). On the M-step, lock-free CSR brick gather accelerates backprojection by 10.07$\times$--11.60$\times$ over Triton~V1 atomic scatter across $D=128\text{--}320$ ($D=128$: $45.03 \to 4.36\text{ ms}$; $D=192$: $103.31 \to 9.89\text{ ms}$; $D=256$: $188.12 \to 16.22\text{ ms}$; $D=320$: $286.11 \to 28.41\text{ ms}$). Cross-architecture comparison reveals a clear hardware contrast: on NVIDIA RTX~5090 (measured $1,530\text{ GB/s}$ DRAM and $4,037\text{ GB/s}$ cache copy bandwidth versus $546$ and $1,144\text{ GB/s}$ on RX~9070~XT), the identical V2 E-step kernel achieves 22.1$\times$--43.6$\times$ over reference PyTorch and 1.41$\times$--1.59$\times$ over Triton~V1 ($0.226\text{--}4.075\text{ ms}$, 1.56$\times$--1.83$\times$ faster than RX~9070~XT), while Blackwell's hardware L2 atomic throughput narrows the small-batch M-step gap between atomic scatter V1 ($0.487\text{--}12.567\text{ ms}$) and lock-free CSR V2 ($2.011\text{--}14.203\text{ ms}$, still $5.45\times\text{--}8.11\times$ faster than PyTorch). On the 25~W-class integrated Radeon~780M iGPU, the same V2 kernels execute all five box sizes cleanly in $1.691\text{--}42.298\text{ ms}$ (E-step) and $14.823\text{--}295.045\text{ ms}$ (M-step) with 100\% pose accuracy.
+
+Static binary inspection of all 265 compiled \texttt{.amdgcn} Executable and Linkable Format (ELF) binaries on \texttt{gfx1201} confirms that autotuning \texttt{waves\_per\_eu} $\in \{1, 2, 4\}$ eliminates 93--212 vector general-purpose register (VGPR) spills ($376\text{--}780\text{ B}$ scratch traffic) that occur in uncapped 64-tap tricubic and 128-thread brick kernels, yielding 0 VGPR spills and 0~B scratch across every winning V2 kernel (Table~\ref{tab:core_scaling}). Because 4D intermediate tensors are eliminated, the single 16~GB RX~9070~XT scales directly to $D=540^3$ ($1.26 / 1.71\text{ GiB}$ E/M peak VRAM), $D=720^3$ ($2.58 / 3.55\text{ GiB}$), and native $D=1024^3$ ($5.31 / 7.54\text{ GiB}$)\md where an unfused 4D slice buffer would demand $256.5\text{ GiB}$ ($32.1\text{ GiB}$ even at $N_{\mathrm{b}}=128$). In an interpolation and oversampling comparison on 2,947 native $360^2$ EMPIAR-10028 particles, both native $1\times$ Catmull--Rom tricubic ($4.479\text{ \AA}$) and $1.5\times$/$2.0\times$ zero-padded trilinear oversampling with analytic $\operatorname{sinc}^2$ deapodization ($4.481 / 4.482\text{ \AA}$) improve $\mathrm{FSC}_{0.143}$ against \texttt{EMD-2660} by $+0.12\text{ \AA}$ over $1\times$ trilinear ($4.596\text{ \AA}$), with $1.5\times$ ($540^3$) matching $2.0\times$ ($720^3$) high-resolution shell correlation coefficient ($\mathrm{CC} = 0.4131$) at $2.37\times$ lower voxel storage (Table~\ref{tab:core_scaling}).
+
+% --- TABLE 1: THREE-PLATFORM CORE BENCHMARK, LARGE-BOX SCALING & OVERSAMPLING ---
+\begin{table*}[t!]
+\centering
+\caption{\textbf{Core E/M operator timings across three GPU tiers ($N=1,024, M=64$), RX~9070~XT $D=360\text{--}1024^3$ VRAM scaling, register-spill check, and 80S interpolation comparison.}}
+\label{tab:core_scaling}
+\scriptsize\sffamily
+\setlength{\tabcolsep}{4.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrlrrrr@{}}
+\toprule
+\textbf{Core benchmark ($N=1,024, M=64$)} & \textbf{Half-vol} & \textbf{RX~9070~XT PyT / V1 (ms)} & \textbf{RX~9070~XT V2 E / M} & \textbf{RTX~5090 V2 E / M\textsuperscript{$\ddagger$}} & \textbf{780M iGPU V2 E / M} & \textbf{9070~XT E / M gain} \\
+\midrule
+$D=64$ (chiral phantom, $\mathrm{SNR}=0.2$) & 1.03~MiB & 19.69/82.28 $\cdot$ 0.78/10.48 & 0.376 / 1.479~ms & 0.226 / 2.011~ms & 1.691 / 14.823~ms & 52.4$\times$ / 7.09$\times$ \\
+\rowcolor{zebrabg}
+$D=128$ (fits 64~MiB IC / 96~MiB L2) & 8.12~MiB & 49.28/167.92 $\cdot$ 2.23/45.03 & 1.207 / 4.358~ms & 0.659 / 3.279~ms & 6.303 / 46.922~ms & 40.8$\times$ / 10.33$\times$ \\
+$D=192$ (fits 64~MiB IC / 96~MiB L2) & 27.28~MiB & 130.24/279.16 $\cdot$ 5.20/103.31 & 2.267 / 9.887~ms & 1.457 / 5.357~ms & 14.872 / 105.969~ms & 57.5$\times$ / 10.45$\times$ \\
+\rowcolor{zebrabg}
+$D=256$ (exceeds 64~MiB IC; fits 96~MiB L2) & 64.50~MiB & 228.69/316.51 $\cdot$ 9.25/188.12 & 4.100 / 16.220~ms & 2.580 / 9.758~ms & 33.236 / 179.472~ms & 55.8$\times$ / 11.60$\times$ \\
+$D=320$ (25.16~GiB unfused 4D $\to$ 486.5~MiB) & 125.78~MiB & 324.26/542.67 $\cdot$ 15.03/286.11 & 6.779 / 28.412~ms & 4.075 / 14.203~ms & 42.298 / 295.045~ms & 47.8$\times$ / 10.07$\times$ \\
+\midrule
+\textbf{RX~9070~XT large box $D^3$ ($N_{\mathrm{b}}, M=64$)} & \textbf{Half-vol} & \textbf{Physical regime / adjointness} & \textbf{Unfused 4D (1,024 / $N_{\mathrm{b}}$)} & \textbf{V2 peak VRAM (E / M)} & \textbf{E throughput\textsuperscript{$\dagger$}} & \textbf{M throughput\textsuperscript{$\dagger$}} \\
+\midrule
+$360^3$ ($N_{\mathrm{b}}=256$) & 0.17~GiB & Native $1.0\times$ 80S ($1.34\text{ \AA/px}$) & 31.8 / 8.0~GiB & 0.48 / 0.63~GiB & 5.94~MPose-P/s & 23.97~kSl/s \\
+\rowcolor{zebrabg}
+$512^3$ ($N_{\mathrm{b}}=256$) & 0.50~GiB & High-defocus CTF delocalization & 64.2 / 16.1~GiB (OOM) & 1.11 / 1.49~GiB & 2.64~MPose-P/s & 13.15~kSl/s \\
+$540^3$ ($N_{\mathrm{b}}=256$) & 0.59~GiB & $1.5\times$ pad ($\varepsilon_{\mathrm{pair}}=5.77{\times}10^{-7}$) & 71.5 / 17.9~GiB (OOM) & 1.26 / 1.71~GiB & 2.48~MPose-P/s & 12.80~kSl/s \\
+\rowcolor{zebrabg}
+$720^3$ ($N_{\mathrm{b}}=256$) & 1.39~GiB & $2.0\times$ pad ($\varepsilon_{\mathrm{pair}}=3.61{\times}10^{-8}$) & 126.9 / 31.7~GiB (24~GB OOM) & 2.58 / 3.55~GiB & 1.40~MPose-P/s & 7.15~kSl/s \\
+\rowcolor{highlightrow}
+\textbf{$1024^3$ ($N_{\mathrm{b}}=128$)} & \textbf{4.01~GiB} & \textbf{Giant capsid / full delocalization} & \textbf{256.5 / 32.1~GiB (24~GB OOM)} & \textbf{5.31 / 7.54~GiB} & \textbf{0.42~MPose-P/s} & \textbf{2.85~kSl/s} \\
+\midrule
+\textbf{EMPIAR-10028 (2,947 particles) / ELF check} & \textbf{Grid} & \textbf{Interpolation / kernel detail} & \textbf{M-step / VGPRs} & \textbf{Unmasked $\mathrm{FSC}_{0.143}$} & \textbf{vs.\ EMD-2660} & \textbf{High-res CC / spills} \\
+\midrule
+$1.0\times$ trilinear & $360^3$ & Native unpadded grid & 0.60~s & $21.28\text{ \AA}$ & $4.596\text{ \AA}$ (base) & 0.4105 / --- \\
+\rowcolor{zebrabg}
+$1.0\times$ Catmull--Rom tricubic & $360^3$ & Native $4^3$ separable stencil & 8.49~s & 14.81~\AA & 4.479~\AA\ (+0.117) & 0.4102 / --- \\
+$1.5\times$ zero-padded trilinear & $540^3$ & Cropped to $360^3$ + analytic $\operatorname{sinc}^2$ & 3.57~s & $20.33\text{ \AA}$ & 4.481~\AA\ (+0.115) & 0.4131 / --- \\
+\rowcolor{zebrabg}
+$2.0\times$ zero-padded trilinear & $720^3$ & Cropped to $360^3$ + analytic $\operatorname{sinc}^2$ & 2.71~s & $20.34\text{ \AA}$ & 4.482~\AA\ (+0.114) & 0.4131 / --- \\
+Winning V2 ELF inspection (265 variants) & \texttt{gfx1201} & Trilinear / tricubic / scorer / gather & 26--242 VGPRs & --- & \texttt{waves\_per\_eu} cap & 0 spill / 0~B\textsuperscript{*} \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{1.5pt}
+\begin{flushleft}\footnotesize\sffamily\color{mutedgray}
+\textsuperscript{$\ddagger$}On RTX~5090 (CUDA~12.8), reference PyTorch E/M takes $9.86/16.31\text{ ms}$ ($D=64$) to $118.16/77.47\text{ ms}$ ($D=320$), and Triton~V1 atomic scatter takes $0.33/0.49\text{ ms}$ ($D=64$) to $5.75/12.57\text{ ms}$ ($D=320$); RX~9070~XT E/M gain compares V2 E vs.\ PyTorch and V2 M vs.\ V1 scatter. All three platforms achieve 100.00\% chiral $SO(3)$ pose recovery ($\theta_{\mathrm{err}}=0.0000^\circ$) and identical Nyquist FSC ($0.969\text{--}0.988$). \textsuperscript{$\dagger$}\texttt{MPose-P/s}: million pose--particle evaluations per second; \texttt{kSl/s}: thousand 2D slices backprojected per second. \textsuperscript{*}Uncapped 64-tap tricubic and 128-thread brick kernels hit the 256-VGPR ceiling and spilled 93--212 VGPRs ($376\text{--}780\text{ B}$ scratch). IC: Infinity Cache; OOM: out of memory.
+\end{flushleft}
+\end{table*}
+
+\subsection{Eight factorized workflow operators across Stage~0--Phase~3}
+
+Accelerating complete single-particle reconstruction from unaligned particle spectra requires resolving the distinct computational and statistical bottlenecks of every EM phase. TritonCryoEM \texttt{v0.2.3} decomposes the full workflow into eight factorized operators ordered by execution (Fig.~\ref{fig:workflow}, Table~\ref{tab:ops}), distinguishing \textit{exact algebraic reorderings} (mathematically identical to direct evaluation up to floating-point rounding) from \textit{statistical approximations} (introducing controlled sampling variance or acceptance criteria with explicit unbiasedness or screening conditions). Only the \textit{analytic particle recentering} operator and the \textit{support-bounded stochastic gradient descent (SGD) accumulator} draw conceptually on shared-index reuse and compact 3D support bounds inspired by tensor-contraction index analysis \cite{openai2026atg} (without computing geometric lower bounds); the remaining six operators derive from cryo-EM Fourier factorization, rotational harmonic symmetry, and importance sampling.
+
+% --- TABLE 2: EIGHT FACTORIZED OPERATORS ---
+\begin{table*}[t!]
+\centering
+\caption{\textbf{Eight factorized \texttt{v0.2.3} workflow operators ordered by execution, FP64/CPU reference fidelity, and pairwise single-batch speedups on a single RX~9070~XT.}}
+\label{tab:ops}
+\scriptsize\sffamily
+\setlength{\tabcolsep}{3.8pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.95cm}>{\raggedright\arraybackslash}p{2.25cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.55cm}>{\raggedleft\arraybackslash}p{2.25cm}@{}}
+\toprule
+\textbf{Operator name} & \textbf{Stage / RELION} & \textbf{Mechanism (exact vs.\ statistical)} & \textbf{Fidelity vs.\ FP64/CPU ref.} & \textbf{Single-batch speedup} \\
+\midrule
+Analytic particle recentering & Stage~0 (pre-\texttt{Class2D}) & 3 shared real 2D iFFTs; closed-form elliptical marginalization + 4 acceptance checks & Shift diff: $0.000\text{ px}$; log-lik.: $1.23{\times}10^{-6}$ & 10.6--12.7$\times$ \\
+\rowcolor{zebrabg}
+Half-turn polar 2D class update & Stage~0 (\texttt{Class2D}) & Half-turn $[0,\pi)$ PCG + harmonic reuse ($0<4L<A$) + gain-bounded centering & Rel.\ $L_2$: $6.27{\times}10^{-8}$ (PCG); $4.33{\times}10^{-7}$ (harm.) & 3.0--4.3$\times$ (PCG) / 11.7--12.4$\times$ (harm.) \\
+Slice-shared global pose--shift search & Phase~1 (\texttt{InitialModel} E) & Reuse slice $P_{jk}$ across shifts; optional FP16-WMMA Cauchy--Schwarz bounds & FP32: $2.08{\times}10^{-7}$; WMMA exact top-$N$ match & 1.15--1.68$\times$ (WMMA $1.31\times$) \\
+\rowcolor{zebrabg}
+Shift-marginalized orientation sampler & Phase~1 (\texttt{InitialModel} E) & Log-space shift marginalization + Gumbel-top-$k$ ($K=15$) + HT weights (statistical) & Exact marginalization; 100k MC bias $0.16\%$ & 1.90--4.99$\times$ (10--16$\times$ mem.) \\
+Support-bounded SGD accumulator & Phase~1 (\texttt{InitialModel} M) & Compact low-frequency 3D half-grid $L = \lfloor r\max(1,\eta)\rfloor + 2$ + shared CTF & Grad $e_2$: $4.57{\times}10^{-7}$; denom.: $1.75{\times}10^{-7}$ & 1.12--1.20$\times$ (up to $1.68\times$) \\
+\rowcolor{zebrabg}
+Four-quadrant polar-ring global scorer & Phase~2 (\texttt{Refine3D} E) & 4-quadrant real 1D FFT synthesis + exact two-pass row LSE + Top-16 pruning & Top-16 exact; score $e_2$: $1.56{\times}10^{-7}$ & 4.3--7.8$\times$ \\
+Symmetric-paired local \& 1D defocus scorer & Phase~3 (Local / \texttt{CtfRefine}) & $\pm\delta_q$ shift \& $\pm\Delta$ 1D defocus parity pairing + cached reference slices & Local $e_2$: $6.15{\times}10^{-7}$; 32/32 exact defocus & 1.27--2.34$\times$ (def.\ 3.62--4.31$\times$) \\
+\rowcolor{zebrabg}
+Shift-factorized FP64 backprojector & Phase~2/3 (\texttt{Refine3D} M) & 2D shift-phasor pre-sum $M_{tk}$ + 8-partition FP64 gridding & $e_2$: $1.14\text{--}7.50{\times}10^{-15}$ (8--9 orders vs.\ FP32) & Global 3.55--6.15$\times$; local 1.73--1.93$\times$ \\
+\bottomrule
+\end{tabularx}
+\vspace{1.5pt}
+\begin{flushleft}\footnotesize\sffamily\color{mutedgray}
+Abbreviations: iFFT, inverse fast Fourier transform; PCG, preconditioned conjugate gradients; WMMA, wave matrix multiply--accumulate; HT, Horvitz--Thompson; MC, Monte Carlo; SGD, stochastic gradient descent; LSE, log-sum-exp; $e_2$, relative $L_2$ error.
+\end{flushleft}
+\end{table*}
+
+Across Stage~0 through Phase~3 on RX~9070~XT, each operator eliminates a specific bottleneck verified against FP64\slsh CPU references (derivations in Methods):
+\begin{itemize}[leftmargin=1.2em,itemsep=2pt,topsep=2pt]
+\item \textbf{Stage~0 (2D preprocessing).} The \textit{analytic particle recentering} operator integrates out quadratic elliptical template deformations analytically via three shared real 2D iFFTs ($10.6\text{--}12.7\times$ faster; $0.000\text{ px}$ shift discrepancy), accepting a shift only if four statistical criteria pass. The \textit{half-turn polar 2D class update} folds real-even angular conjugate symmetry onto $[0, \pi)$ for exact half-circle preconditioned conjugate gradients (PCG) ($3.0\text{--}4.3\times$), reuses search angular harmonics whenever $0 < 4L < A$ ($11.7\text{--}12.4\times$), and constrains class-center updates via finite-difference feedback gain ($\gamma_{\mathrm{fb}} < 1$) or split-half centering curvature.
+\item \textbf{Phase~1 (\textit{ab initio} 3D modeling).} The \textit{slice-shared global pose--shift search} separates shift-invariant slice energies from cross-terms to share each 2D slice across all candidate translations ($1.15\text{--}1.68\times$), with optional Cauchy--Schwarz interval-pruned FP16 wave matrix multiply--accumulate (WMMA) screening ($1.31\times$ on \texttt{gfx1201}) restoring exact FP32 rankings. The \textit{shift-marginalized orientation sampler} collapses translations in log-space before Gumbel-top-$k$ sampling without replacement ($K=15$) with unbiased Horvitz--Thompson (HT) inclusion weights \cite{horvitz1952ht,duffield2007priority,kool2019gumbel} ($1.90\text{--}4.99\times$, $10\text{--}16\times$ less memory; 100,000-draw Monte Carlo bias $0.16\%$). The \textit{support-bounded SGD accumulator} bounds low-frequency 3D updates to the exact subgrid $L = \lfloor r\max(1,\eta)\rfloor + 2$ ($1.12\text{--}1.20\times$).
+\item \textbf{Phase~2 (global 3D refinement).} The \textit{four-quadrant polar-ring global scorer} synthesizes 256 uniform in-plane rotations from first-quadrant even/odd real harmonic sums ($4.3\text{--}7.8\times$ vs.\ custom \texttt{hipBLASLt} Cartesian baseline) and computes exact global log-sum-exp (LSE) normalization before pruning below the Top-16 orientations.
+\item \textbf{Phase~3 (local and defocus refinement) \& asynchronous dispatch.} The \textit{symmetric-paired local pose and 1D defocus scorer} pairs opposite local shifts $\pm\delta_q$ and symmetric per-particle 1D defocus steps $\pm\Delta$ (adjusting scalar mean defocus at fixed astigmatism difference) to share even trigonometric terms while caching reference slices across a single defocus update ($1.27\text{--}2.34\times$ local cone, $1.41\times$ with rescore; $3.62\text{--}4.31\times$ 1D defocus, 32/32 exact optimum match). For Phase~2/3 backprojection, the \textit{shift-factorized FP64 backprojector} pre-sums candidate shift phasors $M_{tk}$ and scalar mass $\rho_t$ in 2D before gridding once per orientation into an 8-partition conflict-free FP64 grid ($3.55\text{--}6.15\times$ global, $1.73\text{--}1.93\times$ local; relative $L_2$ error $e_2 = 1.14\text{--}7.50 \times 10^{-15}$ vs.\ CPU FP64\md 8 to 9 orders of magnitude tighter than FP32). On Windows-native ROCm~7.13, asynchronous kernel submission with per-segment event synchronization passed 2,048/2,048 four-process NaN-prefilled stress checks (bitwise-identical E-step; M-step $e_2 \le 4.75 \times 10^{-15}$).
+\end{itemize}
+
+\subsection{Reference-free \texorpdfstring{\textit{ab initio} 3.12~\AA}{ab initio 3.12 A} 80S ribosome reconstruction on a single 16~GB GPU}
+
+To evaluate complete reconstruction starting strictly from unaligned particle spectra without prior orientations, shifts, or external references, we processed all \BlindParticles\ \textit{Plasmodium falciparum} 80S ribosome particles (EMPIAR-10028 \cite{wong2014empiar10028}; $360 \times 360$, $1.34\text{ \AA/px}$, $C_1$, original half-sets $46,705 + 46,691$) on a single 16~GB RX~9070~XT (Fig.~\ref{fig:80s}, Table~\ref{tab:80s}). Input metadata was restricted solely to particle counts, acquisition CTF parameters, and particle indices, blocking reference map paths; raw extracted stacks ($\sim 51\text{ GiB}$) were streamed in mini-batches from a $17.6\text{ GiB}$ 3-band \texttt{int16} Fourier half-spectrum cache. Stage~0 ran independent per-half analytic recentering and 32-class half-turn polar 2D classification (8 template updates + 2 frozen passes); Phase~1 built a shared white-noise $C_1$ low-resolution seed at $128^3$ truncated at shell~16 ($30.15\text{ \AA}$); Phase~2 ran three independent per-half global polar searches; Phase~3 executed six multi-scale local refinement rounds ($128^3 \to 360^3$) followed by symmetric-paired 1D per-particle defocus refinement, final local polishing, and phase-randomized post-processing.
+
+% --- FIGURE 3: 80S RIBOSOME VALIDATION ---
+\begin{figure*}[t!]
+\centering
+\includegraphics[width=\textwidth]{../figures/v020/fig_v023_80S_blind_pdb_validation.png}
+\caption{\textbf{Reference-free \textit{ab initio} 80S ribosome reconstruction (EMPIAR-10028, \BlindFSCTrueShort~\AA, \BlindWallMin) and rigid atomic validation on a single 16~GB RX~9070~XT.} \textbf{(a)} Hand-corrected \textit{ab initio} reconstruction (raw white-noise output converged to the enantiomorph of \texttt{EMD-2660}) rigidly docked with deposited PDB 3J79 (60S) + 3J7A (40S) with zero atoms moved (map--model $\mathrm{FSC}_{0.5} = \BlindModelFSCShort\text{ \AA}$, $\mathrm{CC}_{\mathrm{mask}} = 0.663$; median local CC $0.768$ across 774 aromatic side chains). \textbf{(b--d)} $4\times$ Fourier-interpolated display isomeshes (visualization only): 60S chain~U aromatic helix (\texttt{Phe50--Phe53}), chain~K stacked tyrosine phenols (\texttt{Tyr166--Tyr167}), and rRNA base-pair duplex. \textbf{(e)} Chen et al.\ \cite{chen2013fsc} phase-randomized gold-standard half-map FSC reaching $\BlindFSCTrueShort\text{ \AA}$ at $0.143$ (unmasked $\BlindFSCUnmasked\text{ \AA}$, Guinier $B = \BlindBAuto\text{ \AA}^2$). \textbf{(f)} Full wall-clock breakdown (\BlindWallMin, \BlindPeakVRAM~GiB peak VRAM; Stage~0 accounts for $45.3\%$).}
+\label{fig:80s}
+\end{figure*}
+
+Total wall-clock time from launch to post-processing completion was \BlindWallSec~s (\BlindWallMin) (including $\sim 139\text{ s}$ inter-stage hand-over and I/O; excluding download, cache packing, and pre-run 32-particle sanity check), with peak PyTorch GPU allocation of only \BlindPeakVRAM~GiB. Unmasked half-map resolution tightened monotonically through Phase~3 to \BlindFSCUnmasked~\AA, and Chen et al.\ \cite{chen2013fsc} phase-randomized mask-corrected gold-standard resolution reached $\mathrm{FSC}_{\mathrm{true},0.143} = \BlindFSCTrue\text{ \AA}$ ($B_{\mathrm{auto}} = \BlindBAuto\text{ \AA}^2$). Because \textit{ab initio} reconstruction from white noise has intrinsic two-fold enantiomorphic ambiguity, the raw map converged to the mirror hand of \texttt{EMD-2660}. After hand inversion and rigid-body docking of deposited PDB 3J79 + 3J7A (193,380 heavy atoms, zero real-space atomic refinement), global $\mathrm{CC}_{\mathrm{mask}} = \BlindCCMask$ and map-to-model $\mathrm{FSC}_{0.5} = \BlindModelFSC\text{ \AA}$ (strictly reporting the $0.5$ threshold rather than conflating the $0.143$ terminal-shell value of $2.695\text{ \AA}$), with median local correlation \BlindAromCC\ across 774 aromatic residues. Stage~0 2D classification accounts for $45.3\%$ ($1,301.5\text{ s}$) of total runtime on RX~9070~XT and represents the primary optimization target for future releases.
+
+% --- TABLE 3: 80S BREAKDOWN & BENCHMARK HISTORY ---
+\begin{table*}[t!]
+\centering
+\caption{\textbf{Reference-free \texttt{v0.2.3} 80S ribosome stage breakdown and historical EMPIAR-10028 benchmarks on a single RX~9070~XT.}}
+\label{tab:80s}
+\scriptsize\sffamily
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.5cm}>{\raggedright\arraybackslash}p{4.35cm}rr>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{\textit{Ab initio} \texttt{v0.2.3} stage} & \textbf{Key configuration} & \textbf{Time (s)} & \textbf{Share} & \textbf{Progress / validation} \\
+\midrule
+Stage~0 (Half~1 + Half~2) & Analytic centering + 32-class half-turn 2D (8+2 passes) & 1,301.54 & 45.3\% & Half~1: 687.54~s; Half~2: 614.00~s \\
+\rowcolor{zebrabg}
+Phase~1 ($C_1$ white noise) & $128^3$, 730 steps, $V=512\to 3,072$, $3\times 3$ shifts & 277.63 & 9.7\% & Shared $30.15\text{ \AA}$ (shell~16) initial seed \\
+Phase~2 (Global polar) & 3 independent per-half passes (4Q scorer + FP64 M-step) & 448.75 & 15.6\% & Half~1: 200.40~s; Half~2: 248.36~s \\
+\rowcolor{zebrabg}
+Phase~3 (Local $128^3\to 360^3$) & 6 multi-scale passes (paired cone + FP64 M-step) & 627.32 & 21.8\% & Unmasked: $11.57 \to 7.58 \to \text{---} \to 3.90 \to 3.78 \to 3.78\text{ \AA}$ \\
+Final polish + 1D defocus + Post & Symmetric 1D defocus + soft mask + Guinier & 218.21 & 7.6\% & Unmasked \BlindFSCUnmasked~\AA; $\mathrm{FSC}_{\mathrm{true},0.143} = \BlindFSCTrue\text{ \AA}$ ($B=\BlindBAuto\text{ \AA}^2$) \\
+\rowcolor{highlightrow}
+\textbf{Full workflow total} & \textbf{No pose, shift, or external reference priors} & \textbf{2,873.47} & \textbf{100\%} & \textbf{Peak VRAM \BlindPeakVRAM~GiB}; rigid \texttt{3J79+3J7A} $\mathrm{FSC}_{0.5}=\BlindModelFSC\text{ \AA}$, $\mathrm{CC}_{\mathrm{mask}}=\BlindCCMask$ \\
+\midrule
+\textbf{80S benchmark context} & \textbf{Particles} & \textbf{$\mathrm{FSC}_{0.143}$} & \textbf{Timing scope} & \textbf{External map / atomic validation} \\
+\midrule
+\texttt{v0.2.3} \textit{ab initio} (no priors) & 93,396 & 3.119~\AA & 2,873.5~s full run & Rigid \texttt{3J79+3J7A}: $\mathrm{FSC}_{0.5}=3.692\text{ \AA}$, $\mathrm{CC}_{\mathrm{mask}}=0.6625$ \\
+\rowcolor{zebrabg}
+\texttt{v0.2.0} consensus local ($1.0\times$/$1.5\times$) & 93,396 & 3.125 / 3.139~\AA & 147.3~s wall (111.2~s GPU) & Zenodo \texttt{25140511} ($1.5\times$): Phenix $\mathrm{CC}_{\mathrm{mask}}$ $0.6602 \to 0.7051$ (rigid) $\to 0.7127$ (Coot \cite{emsley2010coot}) \\
+\texttt{v0.2.0} $12^\circ$/3.5~px recovery (6-stage) & 93,396 & 3.260~\AA & 2,267.3~s wall (1,712.4~s GPU) & Independent half-set recovery to $0.58^\circ$ median pose agreement \\
+\rowcolor{zebrabg}
+\texttt{v0.1.2} fixed-pose single pass\textsuperscript{*} & 93,650\textsuperscript{$\dagger$} & 3.351~\AA & 21.62~s GPU E+M sum\textsuperscript{*} & vs.\ \texttt{EMD-2660}: $\mathrm{FSC}_{0.5}=3.62\text{ \AA}$, $\mathrm{FSC}_{0.143}=3.17\text{ \AA}$; Coot-refined 60S chain~U (res.\ 42--53) RMSD $0.526\text{ \AA}$ \\
+\bottomrule
+\end{tabularx}
+\vspace{1.5pt}
+\begin{flushleft}\footnotesize\sffamily\color{mutedgray}
+\textsuperscript{*}In legacy \texttt{v0.1.2}, $21.618\text{ s}$ is the sum of separately measured $M=64$ E-step ($0.849\text{ s}$) and M-step ($20.769\text{ s}$) GPU kernel times ($26.45\text{ s}$ including 2D FFTs), not full wall-clock time. \textsuperscript{$\dagger$}A 254-particle difference exists between legacy \texttt{v0.1.2} (93,650 particles across 1,079/1,081 stacks) and later compact caches (93,396 particles) because per-stack filter logs from the early run were not archived. RMSD: root-mean-square deviation.
+\end{flushleft}
+\end{table*}
+
+\subsection{Reference-free \texorpdfstring{\textit{ab initio} 3.58~\AA}{ab initio 3.58 A} Class~A GPCR membrane-protein reconstruction with low-rank micelle suppression}
+
+Detergent-solubilized membrane proteins present a qualitatively harder challenge than large soluble ribonucleoprotein complexes: their disordered $\sim$50~kDa detergent micelle contributes intense, non-rigid low-resolution scattering ($\sim$16--50~\AA) that can dominate Fourier alignment scores and bias pose assignment away from transmembrane (TM) helices. To test TritonCryoEM under these conditions, we performed a reference-free \textit{ab initio} reconstruction of the Class~A GPCR signaling complex SP6-11--\hspace{0pt}NK1R--\hspace{0pt}miniG$_{\mathrm{s/q70}}$--\hspace{0pt}G$\beta\gamma$--\hspace{0pt}Nb35 solubilized in an LMNG\slsh GDN\slsh CHS detergent micelle (EMPIAR-10786; $\sim$135~kDa protein + $\sim$50~kDa micelle; \GPCRParticles\ pre-selected particles, $320\times 320$, $0.835\text{ \AA/px}$, $C_1$) \cite{harris2022nk1r} on the same single 16~GB RX~9070~XT. Particle spectra were packed via HTTP \texttt{Range} streaming directly from the European Bioinformatics Institute (EBI) into a $\sim 9.1\text{ GiB}$ 3-band \texttt{int16} compact cache without storing the $\sim 24.5\text{ GB}$ raw particle stack on local disk, reading only slice indices and acquisition CTF columns (deterministic even/odd half-split: $29,963 + 29,963$; 38 corrupt\slsh non-finite slices zeroed). A runtime file-access restriction blocked any read of external STAR orientation tables, \texttt{EMD-24572}, or \texttt{PDB 7RMI} during reconstruction.
+
+Only sample-buffer metadata indicating detergent micelle presence was supplied (equivalently triggered automatically when the reference-free 2D radial power diagnostic of Stage~0 satisfies $P(35\text{ \AA})/P(8\text{ \AA}) \ge 2.5$, measured as $5.08$ on EMPIAR-10786). Following per-half independent Stage~0 2D classification and shared white-noise $C_1$ Phase~1 modeling ($128^3$, 9-point $3\times 3$ shift quadrature $Q=9$, shell cutoff~20 = $13.4\text{ \AA}$), Phase~2 performed four independent per-half global polar-ring passes ($1,024 \to 8,192$ views, $16.7 \to 6.07\text{ \AA}$) with decoupled reconstruction\slsh alignment cutoffs ($r_{\mathrm{recon}} > r_{\mathrm{align}}$), per-half independent low-passed soft solvent masks, and gentle $50\text{ \AA}$ high-pass filtering. Phase~3 executed five multi-scale local cone passes ($128^3 \to 192^3 \to 320^3$, $12.0^\circ \to 0.80^\circ$) with our GPU Friedel-real rank-5 annular micelle-suppression operator ($\Pi_n$, 16--50~\AA; Methods~\ref{sec:micelle_methods}), per-half independent soft solvent masking, gold-standard 1D $\mathrm{FSC}_{\mathrm{true}}(r)$ radial Wiener filtering, a dynamic $r_{\mathrm{align}}$ ceiling, and a final symmetric-paired 1D per-particle defocus refinement (Fig.~\ref{fig:gpcr}, Table~\ref{tab:gpcr}).
+
+% --- FIGURE 4: GPCR VALIDATION ---
+\begin{figure*}[t!]
+\centering
+\includegraphics[width=\textwidth]{../figures/v020/fig_v023_gpcr_10786_blind_pdb_validation.png}
+\caption{\textbf{Reference-free \textit{ab initio} Class~A GPCR membrane-protein reconstruction (EMPIAR-10786, \GPCRFSCTrueShort~\AA, \GPCRComputeMin\ pure compute) and rigid atomic validation on a single 16~GB RX~9070~XT.} \textbf{(a)} Guinier-sharpened opaque \textit{ab initio} reconstruction (subunit-colored with zero overlaid ribbons; same chirality as \texttt{EMD-24572}, no hand flip required) within a translucent $12\text{ \AA}$ micelle envelope ($\mathrm{CC}_{\mathrm{mask}} = \GPCREMDCC$ vs.\ \texttt{EMD-24572}; rigid PDB 7RMI fit of 7,205 heavy atoms with 0 atoms moved gives $\mathrm{CC}_{\mathrm{mask}} = \GPCRModelCC$ and map--model $\mathrm{FSC}_{0.5} = \GPCRModelFSC\text{ \AA}$). \textbf{(b)} $4\times$ Fourier-interpolated display isomesh (visualization only) of the SP6-11 biased hexapeptide agonist (chain~S, local CC $0.56\text{--}0.63$). \textbf{(c)} miniG$_{\mathrm{s/q70}}$ Switch~II/$\alpha 2$ aromatic triad (\texttt{Trp234/Phe238/Phe246}, local CC $0.76\text{--}0.80$; 98.0\% of rigid heavy atoms in positive density; median local CC $\GPCRAromCC$ across 119 aromatic residues). \textbf{(d)} Unmasked, unsharpened native $320^3$ central orthogonal slices (\texttt{XY/XZ/YZ}) resolving individual transmembrane $\alpha$-helices directly inside the diffuse detergent micelle halo. \textbf{(e)} Chen et al.\ \cite{chen2013fsc} phase-randomized gold-standard $\mathrm{FSC}_{\mathrm{true}}$ ($\GPCRFSCTrueShort\text{ \AA}$ at $0.143$, unmasked $4.16\text{ \AA}$, Guinier $B=\GPCRBAuto\text{ \AA}^2$) and cross-map FSC against \texttt{EMD-24572} ($\mathrm{FSC}_{0.5} = \GPCREMDFSC\text{ \AA}$). \textbf{(f)} \GPCRComputeMin\ (\GPCRComputeSec~s) pure compute stage breakdown (peak VRAM \GPCRPeakVRAM~GiB).}
+\label{fig:gpcr}
+\end{figure*}
+
+Pure compute wall-clock time across all stages totaled \GPCRComputeSec~s (\GPCRComputeMin) (\GPCRTotalMin\ including $28.1\text{ s}$ checksum-verified Phase~1$\to$2 hand-over startup), with peak PyTorch GPU allocation of only \GPCRPeakVRAM~GiB (Table~\ref{tab:gpcr}). In single-class ($K=1$) refinement without multi-class \texttt{Class3D} outlier removal, $\sim 17\%$ conformationally heterogeneous or misaligned particles are softly averaged down during intermediate broad-cone passes and re-introduce coherent high-frequency noise when cones narrow to $0.8^\circ$; accordingly, we strictly lock and report only the final full-box $320^3$ half-maps rather than selecting intermediate coarse-stage numbers. The locked final reconstruction achieves $\mathrm{FSC}_{\mathrm{true},0.143} = \GPCRFSCTrue\text{ \AA}$ (unmasked \GPCRFSCUnmasked~\AA, $B = \GPCRBAuto\text{ \AA}^2$), within 0.18~\AA\ of the deposited-pose single-pass reference ($\GPCROracle\text{ \AA}$; unmasked $3.999\text{ \AA}$) obtained by backprojecting the same 59,926 particles using deposited STAR orientations under the identical mask. Post-hoc read-only validation confirms matching chirality with \texttt{EMD-24572} (no flip), masked map-to-map correlation $\mathrm{CC}_{\mathrm{mask}} = \GPCREMDCC$ (cross-$\mathrm{FSC}_{0.5} = \GPCREMDFSC\text{ \AA}$), and rigid-body docking of PDB 7RMI \cite{harris2022nk1r} (7,205 heavy atoms, 0 moved) yielding $\mathrm{CC}_{\mathrm{mask}} = \GPCRModelCC$, map-to-model $\mathrm{FSC}_{0.5} = \GPCRModelFSC\text{ \AA}$, $98.0\%$ of heavy atoms in positive density, resolved SP6-11 hexapeptide agonist density (local CC $0.56\text{--}0.63$), Switch~II/$\alpha 2$ aromatic densities (\texttt{Trp234/Phe238/Phe246}, local CC $0.76\text{--}0.80$; median $\GPCRAromCC$ over 119 aromatics), and clear TM $\alpha$-helices directly inside the unmasked micelle halo (Fig.~\ref{fig:gpcr}b--d).
+
+% --- TABLE 4: GPCR BREAKDOWN & VALIDATION ---
+\begin{table*}[t!]
+\centering
+\caption{\textbf{Reference-free \texttt{v0.2.3} Class~A GPCR (EMPIAR-10786, \GPCRParticles\ particles, $C_1$, $320^3$) stage breakdown and external validation on a single RX~9070~XT.}}
+\label{tab:gpcr}
+\scriptsize\sffamily
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.5cm}>{\raggedright\arraybackslash}p{4.55cm}rr>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{\textit{Ab initio} GPCR stage} & \textbf{Key configuration} & \textbf{Time (s)} & \textbf{Share} & \textbf{Key outputs / diagnostics} \\
+\midrule
+Stage~0 (Half~1 + Half~2) & 32-class half-turn 2D (8+2 passes, 29.7$\to$11.1~\AA) & 711.3 & 34.3\% & 2D micelle ratio $P(35\text{ \AA})/P(8\text{ \AA}) = 5.08$ ($\ge 2.5$) \\
+\rowcolor{zebrabg}
+Phase~1 ($C_1$ white noise) & $128^3$, $Q=9$, shell cutoff 20 ($13.4\text{ \AA}$) & 146.6 & 7.1\% & Shared white-noise initial 3D seed \\
+Phase~2 (Global polar) & 4 independent passes ($1,024\to 8,192$, $16.7\to 6.07\text{ \AA}$) & 256.1 & 12.4\% & $r_{\mathrm{recon}}>r_{\mathrm{align}}$ + per-half soft mask + $50\text{ \AA}$ high-pass \\
+\rowcolor{zebrabg}
+Phase~3 (5 local rounds) & $128^3\to 192^3\to 320^3$ ($12.0^\circ\to 0.80^\circ$), GPU rank-5 $\Pi_n$ & 846.8 & 40.8\% & 16--50~\AA\ annular suppression + per-half mask + 1D Wiener \\
+1D \texttt{CtfRefine} + Polish + Post & Paired 1D defocus + locked final half-maps + Chen et al.\ \cite{chen2013fsc} & 112.1 & 5.4\% & Locked $\mathrm{FSC}_{\mathrm{true},0.143} = \GPCRFSCTrue\text{ \AA}$ (unmasked \GPCRFSCUnmasked~\AA) \\
+\rowcolor{highlightrow}
+\textbf{Pure compute total\textsuperscript{*}} & \textbf{No pose, shift, or external reference priors} & \textbf{2,072.9} & \textbf{100\%} & \textbf{Peak VRAM \GPCRPeakVRAM~GiB}; HTTP \texttt{Range} cache $\sim 9.1\text{ GiB}$ \\
+\midrule
+\textbf{External reference check} & \textbf{Reference / evaluation method} & \textbf{$\mathrm{CC}_{\mathrm{mask}}$} & \textbf{FSC} & \textbf{Structural detail} \\
+\midrule
+vs.\ Official \texttt{EMD-24572} & Post-hoc read-only map-to-map (same hand, $+1$) & 0.848 & $\mathrm{FSC}_{0.5}=3.56\text{ \AA}$ & Direct TM $\alpha$-helices inside raw unmasked micelle halo \\
+\rowcolor{zebrabg}
+vs.\ Rigid PDB 7RMI \cite{harris2022nk1r} & 7,205 heavy atoms, 0 atoms moved & 0.624 & $\mathrm{FSC}_{0.5}=4.24\text{ \AA}$ & 98.0\% heavy atoms $>0$; 119 aromatics median CC $0.647$ \\
+Deposited-pose single-pass ref. & Same 59,926 particles \& post-processing mask & --- & $\mathrm{FSC}_{\mathrm{true},0.143}=3.401\text{ \AA}$ & Unmasked $3.999\text{ \AA}$; \textit{ab initio} run within $0.18\text{ \AA}$ \\
+\bottomrule
+\end{tabularx}
+\vspace{1.5pt}
+\begin{flushleft}\footnotesize\sffamily\color{mutedgray}
+\textsuperscript{*}Total elapsed wall-clock including $28.1\text{ s}$ checksum-verified Stage~0+Phase~1 $\to$ Phase~2 hand-over startup is $2,101.0\text{ s}$ (\GPCRTotalMin); excludes HTTP \texttt{Range} streaming cache packing and 32-particle GPU check.
+\end{flushleft}
+\end{table*}
+
+\subsection{Controlled 4~px shift-perturbation evaluation on 52~kDa streptavidin}
+
+Small $\sim$50~kDa complexes pose severe SNR challenges for pose recovery, shift marginalization, and high-resolution refinement. Using 52~kDa streptavidin (EMPIAR-10335 \cite{han2020graphene}; \StrepParticles\ Bayesian-polished particles, $128\times 128$, $1.072\text{ \AA/px}$, $D_2$, half-sets $5,701 + 5,701$), we designed a controlled perturbation benchmark isolating Phase~1--Phase~3 operator gains (excluding Stage~0): particles were first re-centered in Fourier space using deposited STAR origins and then shifted by deterministic synthetic translations drawn at $r \sim U(3.5, 4.5)\text{ px}$ and $\theta \sim U(-\pi, \pi)$ (mean $3.999\text{ px}$, root-mean-square (RMS) $4.009\text{ px}$). Neither deposited angles nor injected shifts were supplied during fitting.
+
+% --- FIGURE 5: STREPTAVIDIN 4PX EVALUATION ---
+\begin{figure*}[t!]
+\centering
+\includegraphics[width=\textwidth]{../figures/v020/fig_v023_10335_jitter4_pdb_validation.png}
+\caption{\textbf{Controlled 4~px shift-perturbation recovery on 52~kDa streptavidin (EMPIAR-10335, \StrepFSCNativeShort~\AA), rigid PDB~6J6K validation, and active operator speedups.} Particles were re-centered using deposited STAR origins, injected with 3.5--4.5~px random shifts, and reconstructed across Phases~1--3 in \StrepComputeMin\ on one RX~9070~XT without pose or shift labels (Stage~0 excluded). \textbf{(a)} Hand-corrected native $128^3$ map rigidly docked with PDB 6J6K chains A--D ($\mathrm{CC}_{\mathrm{mask}} = \StrepCCMask$, map--model $\mathrm{FSC}_{0.5} = \StrepModelFSCShort\text{ \AA}$, 0 atoms moved). \textbf{(b, c)} $4\times$ Fourier-interpolated display isomeshes (visualization only): \texttt{Trp21/Tyr22/Phe29} ($4.0\sigma$) and high-contour \texttt{Trp92} indole ring ($7.5\sigma$, local CC $0.909$). \textbf{(d)} 128-replicate phase-randomized half-map FSC (native $128^3$ \StrepFSCNativeShort~\AA\ / $1.5\times$ $192^3\to 128^3$ \StrepFSCOverShort~\AA). \textbf{(e)} Stepwise Phase~1--3 operator comparison. \textbf{(f)} Pairwise single-batch RX~9070~XT speedups and FP64 errors across active \texttt{v0.2.3} operators.}
+\label{fig:strep}
+\end{figure*}
+
+Stepwise activation of the \texttt{v0.2.3} operators yielded cumulative speedups across all three phases while preserving or improving map quality (Fig.~\ref{fig:strep}, Table~\ref{tab:strep}):
+\begin{itemize}[leftmargin=1.2em,itemsep=2pt,topsep=2pt]
+\item \textbf{Phase~1} (600 steps, 49-point $7\times 7$ shift grid, $K=15$ orientations): runtime dropped from $330.93\text{ s}$ ($2.81\text{ GiB}$) to $181.23\text{ s}$ ($1.83\times$, $1.97\text{ GiB}$) with the shift-marginalized orientation sampler and support-bounded SGD accumulator (view-major scheduling and shift-contiguous FP32), and further to $108.53\text{ s}$ ($3.05\times$, $1.96\text{ GiB}$) upon automatic $D_2$ symmetry detection (screened at step~360, confirmed at step~420 with symmetry residual $4.03\times 10^{-6}$) restricting views to the $D_2$ spherical asymmetric unit ($V=1,024$), tightening median within-particle shift posterior width $\sigma$ from $0.75$ to $0.55\text{ px}$.
+\item \textbf{Phase~2} (6 global passes): successively adding the two-Gaussian shift prior $S_{\mathrm{mean}}$ ($565.89 \to 526.84\text{ s}$), $D_2$ spherical asymmetric unit ($351.45\text{ s}$), four-quadrant real 1D FFT synthesis ($272.23\text{ s}$), and pass-4 peak selection with 4-peak shared preparation/energy reached $242.94\text{ s}$ ($2.33\times$) at 128-replicate $\mathrm{FSC}_{\mathrm{true},0.143} = 2.699\text{ \AA}$.
+\item \textbf{Phase~3} (4 local EM passes + final $\pm 400\text{ \AA}$ 1D per-particle defocus search + 8-partition FP64 backprojection): finished in $97.23\text{ s}$ ($84.09\text{ s}$ pure compute, $1.13\text{ GiB}$ peak VRAM), bringing Phase~1--3 total compute to \StrepComputeSec~s (\StrepComputeMin).
+\end{itemize}
+
+Averaged over 128 independent high-frequency phase randomizations under the fixed Phase~2 mask (suppressing single-draw Monte Carlo variance in small boxes), the native $128^3$ map reached $\mathrm{FSC}_{\mathrm{true},0.143} = \StrepFSCNative\text{ \AA}$ (single-mask $2.589\text{ \AA}$, 95\% bootstrap confidence interval (CI) $2.585\text{--}2.641\text{ \AA}$) and $1.5\times$ oversampling ($192^3 \to 128^3$) reached \StrepFSCOver~\AA\ (95\% CI $2.647\text{--}2.651\text{ \AA}$). Median residual shift error fell from $4.00\text{ px}$ to $0.29\text{ px}$ (90th percentile $2.72\text{ px}$, 798 particles $>4\text{ px}$). Rigid-body docking of PDB 6J6K chains A--D \cite{fan2019streptavidin} (0 atoms moved, hand corrected) yielded $\mathrm{CC}_{\mathrm{mask}} = 0.8070$, map-to-model $\mathrm{FSC}_{0.5} = \StrepModelFSC\text{ \AA}$ ($2.37\text{ \AA}$ at $0.143$, noted separately from half-map FSC), and median local correlation \StrepAromCC\ across all 56 aromatic residues (mean ring density $9.95\sigma$, e.g.\ \texttt{Trp75} $0.917$, \texttt{Trp92} $0.909$, \texttt{Phe29} $0.903$, \texttt{Trp21} $0.889$).
+
+% --- TABLE 5: STREPTAVIDIN STEPWISE EVALUATION ---
+\begin{table*}[t!]
+\centering
+\caption{\textbf{Stepwise Phase~1--3 operator comparison on 4~px shift-perturbed 52~kDa streptavidin (EMPIAR-10335, \StrepParticles\ particles, $D_2$, single RX~9070~XT).}}
+\label{tab:strep}
+\scriptsize\sffamily
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.15cm}>{\raggedright\arraybackslash}p{3.65cm}rr>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Phase \& configuration} & \textbf{Incremental operator change} & \textbf{Wall (s)} & \textbf{Peak VRAM} & \textbf{Validation ($\sigma$ or $\mathrm{FSC}_{\mathrm{true},0.143}$ / unmasked)} \\
+\midrule
+Phase~1 baseline (legacy 49-shift E + HT, $V=4,096$) & Early unfactored baseline & 330.93 & 2.81~GiB & Step-600 shift posterior median $\sigma = 0.75\text{ px}$ \\
+\rowcolor{zebrabg}
+Phase~1 + shift-marginalized sampler \& bounded SGD & View-major + shift-contiguous FP32 & 181.23 (1.83$\times$) & 1.97~GiB & $\sigma = 0.74\text{ px}$ at step~600 \\
+\rowcolor{highlightrow}
+\textbf{Phase~1 + auto-$D_2$ asymmetric unit} & \textbf{Step 360/420 auto-$D_2$, $V=1,024$} & \textbf{108.53 (3.05$\times$)} & \textbf{1.96~GiB} & \textbf{$\sigma = 0.55\text{ px}$} (sym.\ residual $4.03{\times}10^{-6}$) \\
+\midrule
+Phase~2 baseline ($V=4,096/8,192$ + legacy M) & 4-peak polar global search & 565.89 & --- & $2.755\text{ \AA}$ (unmasked $2.804\text{ \AA}$) \\
+\rowcolor{zebrabg}
+Phase~2 + two-Gaussian prior $S_{\mathrm{mean}}$ & 95\% ($\sigma=2\text{ px}$) + 5\% ($\sigma=10\text{ px}$) & 526.84 & --- & $2.758\text{ \AA}$ (unmasked $2.807\text{ \AA}$) \\
+Phase~2 + $D_2$ spherical asymmetric unit & Asymmetric-unit sampling ($V=1,024/2,048$) & 351.45 & --- & $2.728\text{ \AA}$ (unmasked $2.759\text{ \AA}$) \\
+\rowcolor{zebrabg}
+Phase~2 + inherited $D_2$ + 4Q real 1D FFT & 4-quadrant in-plane synthesis & 272.23 & --- & $2.737\text{ \AA}$ (unmasked $2.769\text{ \AA}$) \\
+\rowcolor{highlightrow}
+\textbf{Phase~2 final (+ pass-4 peak sel.\ \& 4-peak share)} & \textbf{Full 4Q scorer + FP64 backprojector} & \textbf{242.94 (2.33$\times$)} & --- & \textbf{2.727~\AA} (128-rep \textbf{2.699~\AA}; unmasked $2.759\text{ \AA}$) \\
+\midrule
+\rowcolor{highlightrow}
+\textbf{Phase~3 final (paired cone/defocus + FP64 M)} & \textbf{Paired scoring + $1.5\times$ FP64 M-step} & \textbf{97.23} & \textbf{1.13~GiB} & \textbf{Native $128^3$: 2.639~\AA} (95\% CI 2.585--2.641); \textbf{$1.5\times$: 2.649~\AA} \\
+Unperturbed known-center control (single-center)\textsuperscript{*} & No synthetic jitter (not an upper bound) & P2 56.83 / P3 102.39 & 1.13~GiB & P2 $2.739\text{ \AA}$; P3 native $2.786\text{ \AA}$ (8-rep phase rand.)\textsuperscript{*} \\
+\bottomrule
+\end{tabularx}
+\vspace{1.5pt}
+\begin{flushleft}\footnotesize\sffamily\color{mutedgray}
+\textsuperscript{*}Single-center control used 8 phase-randomization replicates and a narrower search path, whereas the jittered final evaluation used the fixed Phase~2 mask with 128 phase-randomization replicates (shells 43--58, 2,500-bootstrap 95\% CI); resolution differences cannot be attributed solely to synthetic jitter.
+\end{flushleft}
+\end{table*}
+
+\subsection{Cross-vendor and cross-tier reproducibility on the 93,396-particle 80S ribosome}
+
+To test whether TritonCryoEM's single-source Python\slsh Triton workflow reproduces full-scale experimental structures reliably across GPU vendors and hardware classes without platform-specific kernel rewrites, we independently replicated the complete \BlindParticles-particle reference-free \textit{ab initio} EMPIAR-10028 80S reconstruction ($C_1$, white-noise initialization, seed~421, identical sanitized input spectra, $360^3$, $1.34\text{ \AA/px}$) across two additional platforms: a flagship NVIDIA GeForce RTX~5090 (32~GB GDDR7, Blackwell \texttt{sm\_120}) evaluated across three CUDA toolkit\slsh driver combinations, and an integrated AMD Radeon~780M laptop\slsh mini-PC iGPU (12 compute units, RDNA~3 \texttt{gfx1103} sharing unified system RAM with an AMD Ryzen~7~8745H CPU; Fig.~\ref{fig:cross_platform}, Table~\ref{tab:cross_platform}).
+
+% --- FIGURE 6: CROSS-PLATFORM COMPARISON ---
+\begin{figure*}[t!]
+\centering
+\includegraphics[width=\textwidth]{fig6_v023_cross_platform_en.png}
+\caption{\textbf{Cross-vendor and cross-tier portability across AMD RX~9070~XT (ROCm), NVIDIA RTX~5090 (CUDA), and AMD Radeon~780M iGPU (+ verified CPU continuation).} \textbf{(a)} Core V2 E-step (solid) and M-step (dashed) batch latency across $D=64\text{--}320$ ($N=1,024, M=64$, log scale); all three hardware tiers achieve 100\% exact chiral $SO(3)$ pose recovery and identical Nyquist FSC. \textbf{(b)} Stage-by-stage formal wall-clock breakdown on the full \BlindParticles-particle \textit{ab initio} EMPIAR-10028 80S reconstruction for discrete GPUs (RX~9070~XT vs.\ three RTX~5090 CUDA/driver runs, up to \RTXSpeedup\ faster), with the hybrid Radeon~780M iGPU + Ryzen~7~8745H CPU run plotted on a separate scale below to distinguish iGPU compute ($39,587\text{ s}$), CPU continuation ($4,405\text{ s}$), and iGPU reset/restart overhead ($1,737\text{ s}$). \textbf{(c)} Directly overlaid 179-shell gold-standard half-map FSC curves (corrected $\mathrm{FSC}_{\mathrm{true}}$ and unmasked) from RTX~5090 (CUDA~13.0 and~12.8) and Radeon~780M + CPU alongside RX~9070~XT $0.143$ reference crossings (diamonds), showing near-complete overlap across vendors. \textbf{(d)} Peak GPU memory allocation (all $\le 4.08\text{ GiB}$ PyTorch allocated; $7.35\text{ GiB}$ total RTX~5090 process VRAM) and cross-run resolution convergence ($3.119\text{--}3.129\text{ \AA}$, total spread $0.010\text{ \AA}$; Guinier $B = -119.4$ to $-119.6\text{ \AA}^2$).}
+\label{fig:cross_platform}
+\end{figure*}
+
+On NVIDIA RTX~5090, executing the identical \texttt{v0.2.3} codebase required zero modifications to any numerical kernel or validation threshold\md only a four-line device-admission update accepting CUDA alongside ROCm. Under exclusive execution with CUDA~13.0 and driver \texttt{620.73.04-open}, the full \BlindParticles-particle reconstruction completed in \RTXWallSec~s (\RTXWallMin)\md \RTXSpeedup\ faster than RX~9070~XT ($2,873.5\text{ s}$)\md reaching phase-randomized $\mathrm{FSC}_{\mathrm{true},0.143} = \RTXFSCTrue\text{ \AA}$, unmasked $\mathrm{FSC}_{0.143} = \RTXFSCUnmasked\text{ \AA}$, and Guinier $B = \RTXBAuto\text{ \AA}^2$ (within $0.002\text{ \AA}$ of RX~9070~XT). Stage-wise acceleration over RX~9070~XT scaled strongly in 3D Fourier stages\md Phase~1 $5.47\times$ ($277.6 \to 50.8\text{ s}$), Phase~2 global $3.82\times$ ($448.8 \to 117.5\text{ s}$), Phase~3 local~1--6 $3.22\times$ ($627.3 \to 194.9\text{ s}$), and final polishing\slsh defocus\slsh post-processing $4.95\times$ ($218.2 \to 44.1\text{ s}$)\md while Stage~0 2D classification accelerated $1.53\times$ ($1,301.5 \to 850.5\text{ s}$), rising to $67.6\%$ of total RTX~5090 runtime and confirming Stage~0 as the dominant remaining bottleneck. Peak PyTorch allocation remained \RTXPeakAlloc~GiB (compute-process peak $\RTXPeakProcMiB\text{ MiB} = 7.35\text{ GiB}$, board peak $7,570\text{ MiB}$, mean board power $512.6\text{ W}$, total energy $179.1\text{ Wh}$), and all 14 periodic M-step reference checks satisfied $\max e_2 = 1.59 \times 10^{-5}$ (well below the $10^{-4}$ threshold) with exact $0.0$ post-processing replay error. Two additional control runs on the same RTX~5090\md CUDA~12.8 + driver \texttt{580.196.07} ($1,288.1\text{ s}$, $\mathrm{FSC}_{\mathrm{true},0.143} = 3.129\text{ \AA}$, $B = -119.6\text{ \AA}^2$, $181.7\text{ Wh}$) and CUDA~13.0 + driver \texttt{580.196.07} ($1,292.6\text{ s}$, $3.121\text{ \AA}$, $B = -119.5\text{ \AA}^2$, $181.3\text{ Wh}$)\md demonstrate strong toolkit and driver stability: under CUDA~13.0, 402 of 403 compiled \texttt{.cubin} kernels were byte-identical across drivers~580 and~620, with the newer driver reducing wall time by $34.9\text{ s}$ ($2.70\%$, primarily $-39.0\text{ s}$ in Stage~0; single-run comparisons).
+
+On the integrated AMD Radeon~780M iGPU (\texttt{gfx1103}, ROCm~10.1 / HIP~7.16, Triton~3.8.0), all 50/50 library unit tests passed and peak PyTorch GPU allocation remained \APUPeakAlloc~GiB, confirming that TritonCryoEM's $\sim 4\text{ GiB}$ working-memory footprint fits comfortably within unified laptop\slsh mini-PC RAM. The integrated GPU completed Stage~0 ($35,115.5\text{ s}$), Phase~1 ($549.0\text{ s}$), Phase~2 global search ($2,787.4\text{ s}$), and Phase~3 local levels~1--3 ($1,135.3\text{ s}$; clean iGPU compute $39,587.2\text{ s}$). Transparently documenting the hardware boundary of an integrated consumer iGPU, repeated \texttt{amdgpu} hardware scheduler (MES) queue evictions prevented completing local level~4 on the iGPU ($1,736.7\text{ s}$ across interrupted attempts, diagnostics, and restarts). Resuming independently on both half-sets from the identical local level-3 checkpoints using an AVX-512\slsh OpenMP continuation on the host Ryzen~7~8745H CPU completed local levels~4--6 ($3,309.9\text{ s}$), per-particle defocus refinement and final polishing ($1,084.3\text{ s}$), and post-processing ($10.4\text{ s}$; total wall time \APUWallSec~s = \APUWallHr\ including resets; clean compute \APUCleanSec~s). Direct verification of local level~4 half~1 against a mixed CPU-scoring\slsh GPU-updating check confirmed 46,705/46,705 exact orientation and shift matches ($0.0$ RMS error, voxel Pearson CC $0.9999999995$, centered volume relative $L_2 = 3.16 \times 10^{-5}$), and per-stage operator checks matched FP64 references to $5.3\text{--}8.4 \times 10^{-8}$ (E-step) and $8.1 \times 10^{-15}\text{--}1.98 \times 10^{-14}$ (M-step). The resulting independent half-maps converged to $\mathrm{FSC}_{\mathrm{true},0.143} = \APUFSCTrue\text{ \AA}$ (unmasked \APUFSCUnmasked~\AA, tight-masked $3.124\text{ \AA}$, Guinier $B = \APUBAuto\text{ \AA}^2$). Across all five runs spanning AMD RDNA~4, NVIDIA Blackwell, and AMD RDNA~3 iGPU + x86-64 CPU, phase-randomized $\mathrm{FSC}_{\mathrm{true},0.143}$ agrees within 0.010~\AA\ ($3.119\text{--}3.129\text{ \AA}$) and unmasked $\mathrm{FSC}_{0.143}$ within 0.005~\AA\ ($3.649\text{--}3.654\text{ \AA}$; Fig.~\ref{fig:cross_platform}c--d, Table~\ref{tab:cross_platform}).
+
+% --- TABLE 6: THREE-PLATFORM 80S REPRODUCIBILITY ---
+\begin{table*}[t!]
+\centering
+\caption{\textbf{Cross-vendor and cross-tier replication of the \BlindParticles-particle reference-free \textit{ab initio} 80S ribosome reconstruction (EMPIAR-10028, $C_1$, white-noise seed~421, $360^3$, $1.34\text{ \AA/px}$).}}
+\label{tab:cross_platform}
+\scriptsize\sffamily
+\setlength{\tabcolsep}{3.6pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llllrrrrrr@{}}
+\toprule
+\textbf{Platform / runtime stack} & \textbf{Backend} & \textbf{Stage~0 / P1 / P2 (s)} & \textbf{Local / Polish+Post (s)} & \textbf{Total (s)} & \textbf{Speedup} & \textbf{Peak alloc.} & \textbf{Unmasked} & \textbf{$\mathrm{FSC}_{\mathrm{true}}$} & \textbf{$B$ (\AA$^2$)} \\
+\midrule
+AMD RX~9070~XT (16~GB, \texttt{gfx1201}) & ROCm~7.13 & 1,301.5 / 277.6 / 448.8 & 627.3 / 218.2 & 2,873.5 & 1.00$\times$ & 4.08~GiB & 3.649~\AA & 3.119~\AA & $-119.4$ \\
+\rowcolor{highlightrow}
+\textbf{NVIDIA RTX~5090} (CUDA~13.0, driver~620)\textsuperscript{*} & CUDA~13.0 & 850.5 / 50.8 / 117.5 & 194.9 / 44.1 & \textbf{1,257.8} & \textbf{2.28$\times$} & \textbf{3.87~GiB}\textsuperscript{$\dagger$} & 3.650~\AA & \textbf{3.121~\AA} & $-119.5$ \\
+\rowcolor{zebrabg}
+NVIDIA RTX~5090 (CUDA~13.0, driver~580) & CUDA~13.0 & 889.5 / 51.3 / 121.2 & 186.9 / 43.7 & 1,292.6 & 2.22$\times$ & 3.87~GiB & 3.653~\AA & 3.121~\AA & $-119.5$ \\
+NVIDIA RTX~5090 (CUDA~12.8, driver~580) & CUDA~12.8 & 885.7 / 50.8 / 121.3 & 186.4 / 43.9 & 1,288.1 & 2.23$\times$ & 3.87~GiB & 3.654~\AA & 3.129~\AA & $-119.6$ \\
+\rowcolor{zebrabg}
+AMD Radeon~780M + Ryzen~7~8745H\textsuperscript{$\ddagger$} & ROCm~10.1+CPU & 35,115.5 / 549.0 / 2,787.4 & 1,135.3\textsuperscript{g}+3,309.9\textsuperscript{c} / 1,094.8\textsuperscript{c} & 45,728.6\textsuperscript{$\ddagger$} & --- & 4.06~GiB & 3.650~\AA & 3.123~\AA & $-119.6$ \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{1.5pt}
+\begin{flushleft}\footnotesize\sffamily\color{mutedgray}
+\textsuperscript{*}Zero numerical kernel or threshold edits across all three RTX~5090 runs (4-line device-admission patch only); exclusive CUDA~13.0 + \texttt{620.73.04-open} run drew $512.6\text{ W}$ mean board power ($179.1\text{ Wh}$), M-step $\max e_2 = 1.59 \times 10^{-5}$. \textsuperscript{$\dagger$}PyTorch allocated peak $3.874\text{ GiB}$; total compute-process VRAM peak $7,522\text{ MiB}$ ($7.35\text{ GiB}$), board peak $7,570\text{ MiB}$. \textsuperscript{$\ddagger$}Hybrid run (not all-GPU): Radeon~780M iGPU (\textsuperscript{g}) completed Stage~0 through local level~3 ($39,587.2\text{ s}$ clean compute); after \texttt{amdgpu} MES queue resets during local level~4 ($1,736.7\text{ s}$ restart/diagnostic overhead), host Ryzen~7~8745H CPU (\textsuperscript{c}) resumed from identical level-3 checkpoints ($4,404.7\text{ s}$ clean CPU compute; $46,705/46,705$ exact pose/shift match vs.\ mixed CPU/GPU check on half~1).
+\end{flushleft}
+\end{table*}
+
+\subsection{Diagnostic analysis of raw uncentered 52~kDa Stage~0}
+
+Unlike the $\sim$4.2~MDa 80S ribosome and the $\sim$135~kDa GPCR complex (where reference-free Stage~0 succeeded) and the re-centered 4~px jittered streptavidin evaluation (which excluded Stage~0), raw uncentered Stage~0 2D preprocessing on 52~kDa EMPIAR-10335 remains an open bottleneck. Systematic diagnostic experiments quantified four distinct failure mechanisms: (i) \textit{feedback amplification in class-average centroid updates}, where legacy local-window centering yielded feedback gain $\gamma_{\mathrm{fb}} = 1.397$ and amplified edge drift; switching to gain-bounded centering ($\gamma_{\mathrm{fb}} = 0.003$) in a full 11,402-particle $K=24$ test raised two-round reliable-particle stability from $66.51\%$ to $71.34\%$ ($+4.83$ percentage points) and increased net particle hits within $4\text{ px}$ of held-out reference shifts by $+1,183$ ($+10.38\%$, $+3,030/-1,847$); (ii) \textit{reference-template shift-center sensitivity}, where adding global template center-offset correction regressed low-SNR hit counts ($+1,547/-2,115$) on particles near box edges; (iii) \textit{large-offset false-center local minima}, where a prototype three-step scheme (2D screening $\to$ hybrid 25-local + 24-global 49-shift $C_1$ noise-initialized 3D seed $\to$ 4-round fixed-projection full-stack re-search) lowered held-out median angular error from $64.54^\circ$ to $11.92^\circ$ and expanded 4~px hits from 5,025 to 9,256, yet left 108 particles locked stably at wrong offsets (median $21.67\text{ px}$); and (iv) \textit{cross-box FP32 frequency-grid drift}, where synthetic multi-box checks ($D \in \{48, 64, 96, 160\}$) caught a $4.77\times 10^{-7}$ FP32 rounding drift at $D=96$, now fixed via explicit integer detector coordinates. Because shared seeding and full-stack re-search couple the two half-sets, that prototype cannot claim independent gold-standard FSC and remains excluded from active workflows pending multi-protein validation.
+
+% =============================================================================
+% 3. DISCUSSION
+% =============================================================================
+\section{Discussion}
+
+TritonCryoEM demonstrates that unifying low-level Fourier slicing and backprojection primitives with high-level factorized EM operators in a single-source Python tensor compiler enables vendor-neutral, near-atomic \textit{ab initio} single-particle reconstruction across soluble macromolecular machines, detergent-solubilized membrane proteins, and 52~kDa small complexes without C++ compilation. Two architectural principles underlie these results: treating memory traffic and physical invariants (Morton-reordered slice fusion, precomputed Cartesian CTF, $O(N \cdot D^2)$ lock-free CSR brick gathering, exact discrete adjointness, and zero-spill ELF compilation) as core design constraints; and cleanly separating exact algebraic factorizations (including Friedel-real rank-5 annular micelle suppression) from controlled statistical approximations (Gumbel-top-$k$/HT orientation sampling) to achieve compounding multi-fold speedups without sacrificing map fidelity.
+
+Independent replication across three distinct hardware tiers\md consumer discrete AMD RDNA~4 (RX~9070~XT), flagship discrete NVIDIA Blackwell (RTX~5090 under CUDA~12.8 and~13.0), and an integrated AMD RDNA~3 laptop\slsh mini-PC iGPU (Radeon~780M + Ryzen~7~8745H CPU)\md validates both numerical portability and architectural trade-offs. With zero changes to any numerical kernel, RTX~5090 reproduces the 93,396-particle 80S ribosome to within $0.002\text{ \AA}$ in $21.0\text{ min}$ ($2.28\times$ faster than RX~9070~XT), while simultaneously exposing Stage~0 2D classification ($67.6\%$ of RTX~5090 wall time vs.\ $45.3\%$ on RX~9070~XT) as the primary target for future kernel optimization. Equally revealing, the integrated Radeon~780M run proves that a $\sim 4\text{ GiB}$ GPU memory ceiling allows full-scale 80S processing up to local level~3 even on shared-RAM consumer laptops, while honestly surfacing real-world driver scheduler limits (\texttt{amdgpu} MES queue evictions) that motivate resilient checkpointing and verified CPU fallback paths on integrated GPUs.
+
+From a laboratory capital-cost perspective, jointly compressing GPU VRAM and host memory requirements directly addresses the escalating price of server\slsh desktop DRAM and high-VRAM GPUs. Whereas conventional cryoSPARC and RELION workstations are commonly provisioned with 24--48~GB GPUs and 256--512~GB host DRAM to hold uncompressed FP32 particle stacks in memory, TritonCryoEM streams mini-batches from compact 3-band \texttt{int16} Fourier half-spectrum caches\md packing $\sim 51\text{ GiB}$ of raw 80S stacks into $17.6\text{ GiB}$ and HTTP \texttt{Range}-streaming $\sim 24.5\text{ GB}$ of raw GPCR stacks directly into $\sim 9.1\text{ GiB}$ without storing raw stacks locally\md completing \textit{ab initio} $360^3$ 80S reconstruction within $3.87\text{--}4.08\text{ GiB}$ peak PyTorch allocation across all three platforms, $320^3$ GPCR reconstruction in $3.77\text{ GiB}$, and scaling core primitives to native $1024^3$ boxes within $7.54\text{ GiB}$.
+
+Our design was also directly motivated by recent work on autonomous AI-driven cryo-EM structure determination\md notably \textit{CryoAnalysisBench} by OpenAI and Ligo Biosciences (100 tasks spanning 3D map reconstruction, atomic model building, local resolution improvement, and raw-to-model workflows across $\sim$40~kDa to 3.4~MDa complexes) \cite{cryoanalysisbench2026}. That study showed that autonomous coding agents can write custom GPU-native Python routines from scratch and match expert resolutions on well-behaved, high-symmetry specimens (such as apoferritin, $\beta$-galactosidase, and the 20S proteasome) within hours, yet still encounter compounding early-stage drift and failure on smaller ($<100\text{ kDa}$), asymmetric, noisy, or heterogeneous datasets. Rather than requiring an automated agent or method developer to re-derive ad-hoc 3D Fourier projection and backprojection kernels for each dataset\md repeatedly risking subtle adjoint mismatches, $k_x=0$ Hermitian boundary omissions, handedness inversions, or half-set leakage\md TritonCryoEM provides a verified, vendor-neutral pure-Python GPU operator layer whose mathematical invariants are established once and exposed cleanly to both interactive RELION workflows and automated orchestration scripts. Notably, our experimental benchmarks target precisely the difficult regimes highlighted by autonomous cryo-EM evaluations\md an asymmetric $C_1$ 80S ribosome (\BlindFSCTrueShort~\AA), a detergent-solubilized $C_1$ Class~A GPCR membrane protein (\GPCRFSCTrueShort~\AA), and 52~kDa streptavidin shift recovery (\StrepFSCNativeShort~\AA)\md while our quantitative diagnosis of raw uncentered 52~kDa Stage~0 failure (Section~2.7) aligns closely with the low-mass accuracy boundary observed in \textit{CryoAnalysisBench}. Moreover, maintaining a $\sim 4\text{ GiB}$ GPU memory footprint and rapid execution across both AMD ROCm and NVIDIA CUDA lowers the compute cost of iterative hypothesis testing (across classification, masking, and refinement parameters), allowing higher-level automated agents to focus on particle selection, multi-class conformational sorting, and atomic model building atop reliable numerical primitives.
+
+Beyond classical discrete-pose EM refinement, TritonCryoEM is well suited as a lightweight, high-throughput numerical backend for higher-order differentiable cryo-EM methods\md including neural implicit volume representations, amortized pose and conformational-heterogeneity inference, and continuous deformation-field optimization \cite{zhong2021cryodrgn,levy2022cryoai,levy2022cryofire,kimanius2022sparse,tegunov2026torchprojectors}. Such frameworks depend on accurate gradient propagation from 2D Fourier data-fidelity losses back into 3D volume coefficients, continuous conformational coordinates, or optical parameters; because our forward projector ($\mathcal{P}$) and lock-free CSR backprojector ($\mathcal{P}^*$) satisfy exact discrete real inner-product adjointness to $\varepsilon_{\mathrm{pair}} \le 9.25 \times 10^{-8}$ (trilinear) and $3.52 \times 10^{-8}$ ($1\times$ Catmull--Rom tricubic) with exact $k_x=0$ Hermitian boundary weighting, they provide mathematically consistent forward and backward operators directly inside PyTorch without compiled C++ extensions. In particular, native $C^1$-smooth Catmull--Rom tricubic interpolation and low-memory $1.5\times$ oversampling supply smooth spatial derivatives advantageous for quasi-Newton or curvature-preconditioned optimization, while compressing projection working memory from tens of gigabytes to under $500\text{ MiB}$ preserves GPU memory headroom on 16--32~GB cards for neural decoders, deformation fields, or multi-state conformational ensembles. Because every kernel is authored in single-source Python\slsh Triton, method developers can rapidly prototype extended physical forward models\md such as per-particle deformation fields, anisotropic $B$-factor gradients, or Ewald-sphere curvature terms\md across both AMD ROCm and NVIDIA CUDA with minimal engineering overhead.
+
+To make these operators immediately usable within established structural biology workflows, we released a zero-C++ RELION~3.0--5 integration package (\texttt{triton-\allowbreak cryoem-\allowbreak relion}) that exposes the entire \texttt{v0.2.3} operator library directly through RELION's External job tab and \texttt{--external\_\allowbreak reconstruct} interface\md covering 2D classification, \textit{ab initio} modeling, global search, local and 1D defocus refinement (with optional detergent-micelle suppression, per-half independent soft masking, 1D Wiener filtering, and Chen et al.\ \cite{chen2013fsc} post-processing), oversampled 3D reconstruction with cubic-lattice symmetry folding, and one-command \textit{ab initio} workflows, together with RELION~4/5 all-zero Zernike handling and 29 automated integration tests. Alongside a 2D particle-by-pose distributed sharding module (verified by 49 \texttt{Gloo}\slash GPU tests), this low-VRAM foundation also opens clear paths to decoupled CTF-delocalization box mapping $\mathbf{q} = (L_v/L_p)R\mathbf{k}$ \cite{tegunov2019m}, single-volume CSR Ewald-sphere curvature correction for 200~kV instruments and giant capsids \cite{wolf2006ewald,russo2018ewald}, accelerating Stage~0 2D classification, and future evaluation on Apple Silicon laptop hardware.
+
+\subsection{Limitations and scope boundaries}
+
+In keeping with transparent method reporting, six explicit scope boundaries apply to \texttt{v0.2.3}:
+\begin{enumerate}[leftmargin=1.2em,itemsep=1.5pt,topsep=2pt]
+\item \textbf{Single-class ($K=1$) reconstruction from pre-curated stacks.} All workflow timings begin from deposited, pre-selected particle stacks and CTF parameters, excluding raw-micrograph motion correction, particle picking, CTF estimation, multi-class \texttt{Class3D} conformational sorting, and multi-body\slsh focused domain refinement. In single-class EMPIAR-10786 GPCR refinement without \texttt{Class3D} or per-particle outlier downweighting, $\sim 17\%$ heterogeneous\slsh misaligned particles softly average out in broad-cone intermediate passes but re-introduce coherent high-frequency noise at $0.8^\circ$ cones; we therefore lock and report only the final $320^3$ half-maps ($3.584\text{ \AA}$).
+\item \textbf{No head-to-head timing against compiled RELION~5 or cryoSPARC.} All reported operator speedups benchmark against reference PyTorch, our atomic-scatter Triton~V1 baseline, our custom equal-accuracy \texttt{hipBLASLt} Cartesian implementation, or earlier internal operators rather than compiled RELION~5 HIP\slsh CUDA or closed-source cryoSPARC.
+\item \textbf{Unresolved raw uncentered Stage~0 on $\sim$50~kDa small proteins.} The $2.64\text{ \AA}$ EMPIAR-10335 result used deposited-origin re-centering plus synthetic 3.5--4.5~px jitter and excluded Stage~0; reference-free 2D centering of raw low-SNR small proteins without half-set coupling remains open.
+\item \textbf{Hardware portability boundaries.} Cross-vendor full-workflow replication currently covers AMD RX~9070~XT (ROCm), NVIDIA RTX~5090 (CUDA~12.8/13.0), and hybrid AMD Radeon~780M iGPU + Ryzen~7~8745H CPU (where \texttt{amdgpu} MES queue evictions prevented all-GPU execution past local level~3). In addition, the optional Phase~2 WMMA screening kernel used in EMPIAR-10335 currently targets \texttt{gfx1201}, and non-CUDA\slsh ROCm laptop platforms such as Apple Silicon remain to be evaluated.
+\item \textbf{Unbenchmarked multi-GPU scaling and full-dataset RELION External runs.} While 2D distributed sharding (49 tests) and the full \texttt{v0.2.3} RELION~3.0--5 bridge (29 tests) pass unit verification, multi-GPU speedup on multi-card hosts and full-dataset wall-clock\slsh VRAM profiles through the RELION External GUI wrapper remain to be measured.
+\item \textbf{Rigid-body model fits, single-run timings, and legacy 254-particle delta.} Map-to-model validations on 80S ($\mathrm{FSC}_{0.5} = 3.692\text{ \AA}$), GPCR ($\mathrm{FSC}_{0.5} = 4.24\text{ \AA}$), and streptavidin ($\mathrm{FSC}_{0.5} = 2.930\text{ \AA}$) are rigid-body only (zero atomic coordinate refinement); all full-workflow timings (including the RTX~5090 driver~580 vs.\ 620 comparison) are single runs without multi-run variance; and the 254-particle gap between legacy \texttt{v0.1.2} 80S (93,650) and later compact caches (93,396) cannot be retroactively attributed.
+\end{enumerate}
+
+% =============================================================================
+% 4. METHODS
+% =============================================================================
+\section{Methods}
+
+\subsection{Discrete Hermitian half-space layout and exact adjointness}
+
+To match the coordinate convention of \texttt{warpem/\allowbreak torch-projectors} \texttt{v0.13.1}, real-space 3D volumes $v \in \mathbb{R}^{D\times D\times D}$ and 2D particle images $p \in \mathbb{R}^{D\times D}$ are pre-shifted with \texttt{fftshift} so the rotation center lies at \texttt{[0,0,0]} before unnormalized \texttt{rfftn}\slash\texttt{rfft2} without post-FFT shifting. Non-negative $x$-frequencies $c \in \{0,\dots,H-1\}$ ($H = D/2+1$) reside along the contiguous last dimension, while remaining axes use signed wavenumbers $k(i) = ((i + D/2)\bmod D) - D/2$. Under Parseval's theorem, the real inner products on half-spaces carry plane multiplicity $m_c = 1$ for $c \in \{0, D/2\}$ and $m_c = 2$ for $1 \le c \le D/2 - 1$:
+\begin{equation}
+\begin{aligned}
+  \langle S, Y \rangle_{\mathbb{R},2} &= \sum_{n,r,c} m_c \Re\!\big(S_{n,r,c} Y_{n,r,c}^*\big),\\
+  \langle V, G \rangle_{\mathbb{R},3} &= \sum_{z,y,c} m_c \Re\!\big(V_{z,y,c} G_{z,y,c}^*\big).
+\end{aligned}
+\end{equation}
+Lattice lookups at $\mathbf{c}=(c_x, c_y, c_z)$ obey Friedel conjugate symmetry: $\mathcal{F}(V; \mathbf{c}) = V_{(c_z\bmod D),(c_y\bmod D),c_x}$ for $c_x \ge 0$ and $V_{((-c_z)\bmod D),((-c_y)\bmod D),-c_x}^*$ for $c_x < 0$. Trilinear interpolation folds continuous coordinates, whereas native $1\times$ $4^3$ Catmull--Rom tricubic interpolation folds all 64 stencil corners individually and accumulates $|w_\epsilon|$ in the weight denominator. Exact discrete adjointness $\langle \mathcal{P}V, Y \rangle_{\mathbb{R},2} = \langle V, \mathcal{P}^*Y \rangle_{\mathbb{R},3}$ divides deposits carrying 2D Parseval weight $\beta(\mathbf{k}_{2\mathrm{D}}) \in \{1,2\}$ by target plane multiplicity $m_{c'_x}$ and applies orthogonal Hermitian symmetrization $\Pi_3$ on boundary planes $c'_x \in \{0, D/2\}$. Adjointness is verified via correlated-pair error $\varepsilon_{\mathrm{pair}} = |a - b|/\max(|a|, |b|)$ for $Y = \mathcal{P}V$ and Cauchy--Schwarz normalized error $\varepsilon_{\mathrm{norm}} = |a - b|/(\|\mathcal{P}V\|_{\mathbb{R},2}\|Y\|_{\mathbb{R},2})$ for independent random $Y$.
+
+\subsection{Precomputed Cartesian CTF and cross-vendor Triton compilation}
+
+Using $s^2 \cos(2(\theta - \alpha)) = \cos 2\alpha\,(s_x^2 - s_y^2) + 2\sin 2\alpha\,s_x s_y$, per-particle defocus ($df_u, df_v$), astigmatism angle ($\alpha$), spherical aberration ($C_s$), electron wavelength ($\lambda$), and pixel size ($p_{\mathrm{pix}}$) are collapsed before kernel launch into 8 scalar coefficients:
+\begin{equation}
+  \chi(k_x, k_y) = a_{xx} k_x^2 + a_{xy} k_x k_y + a_{yy} k_y^2 - a_4 (k_x^2 + k_y^2)^2 + \varphi_0,
+\end{equation}
+with $a_4 = \pi C_s \lambda^3 / [2 (D p_{\mathrm{pix}})^4]$, agreeing with polar \texttt{atan2} evaluation to $< 7.9\times 10^{-14}$ in FP64 (with fused multiply-add contraction disabled for FP64 reference checks). In-plane shift phases are pruned at compile time when shift search is inactive. On AMD ROCm targets, autotuning searches \texttt{waves\_per\_eu} $\in \{1, 2, 4\}$ with single-stage pipelining to eliminate VGPR spills, while isolating ROCm-specific occupancy hints so the identical Triton source compiles cleanly to NVIDIA CUDA \texttt{.cubin} binaries.
+
+\subsection{Imaging model and eight factorized workflow operators}
+
+Across all workflow stages, the weighted squared Fourier residual between CTF-modulated central slice $(\mathcal{P}_R V)_k$ and shift-corrected particle observation $Y_{nk} e^{i\phi_k(s)}$ is
+\begin{equation}
+\begin{aligned}
+  D_n(R, s) &= \sum_{k \in \mathcal{K}} w_{nk} \left| C_{nk} (\mathcal{P}_R V)_k - Y_{nk} e^{i\phi_k(s)} \right|^2,\\
+  \phi_k(s) &= \frac{2\pi(k_x s_x + k_y s_y)}{D_0},
+\end{aligned}
+\end{equation}
+with native box size $D_0$, explicit half-spectrum multiplicity $\nu_k = 1 + \mathbf{1}_{k_x \ne 0}$, and identity $|F - Y e^{i\phi}|^2 = |F|^2 + |Y|^2 - 2\Re(\bar{F} Y e^{i\phi})$ separating shift-invariant energies from the coherent cross-term.
+
+\paragraph{Analytic particle recentering (Stage~0)}
+Defining circular template $T_{0k} = g_0(k) T_k$ and second-order elliptical basis $t_k = 0.2\,g_2(k) T_k (\cos 2\theta_k, \sin 2\theta_k)^\top$, three unnormalized real 2D iFFTs sharing $A_{nk} = Y_{nk} C_{nk} w_{nk}$ produce $h_{n,0}(s)$ and $h_{n,1:2}(s)$ simultaneously across all periodic shifts. With $W_{nk} = \nu_k w_{nk} C_{nk}^2$, $G_n = I_2 + \sum_k W_{nk} t_k t_k^\top$, and $v_n(s) = h_{n,1:2}(s) - \sum_k W_{nk} T_{0k} t_k$, completing the square integrates out elliptical shape coefficients $a \sim \mathcal{N}(0, I_2)$ analytically:
+\begin{equation}
+  z_n(s) = h_{n,0}(s) + \tfrac{1}{2} v_n(s)^\top G_n^{-1} v_n(s).
+\end{equation}
+Adding a zero-centered Gaussian shift prior yields a posterior mean accepted only when four quality criteria pass (peak contrast, peak-neighborhood probability $\ge 0.5$, posterior variance cap, and border mass $< 0.05$).
+
+\paragraph{Half-turn polar 2D class update (Stage~0)}
+Updating coupled polar class averages solves $(\mathcal{A}^* \mathrm{diag}(W)\mathcal{A} + \Lambda) x = \mathcal{A}^* b$ via PCG. Because real-even angular band-limiting satisfies $PE = E P_h$ for half-to-full conjugate extension $E u = [u, \bar{u}]$, taking real adjoints reduces full-circle iterations exactly to the half-circle $[0,\pi)$:
+\begin{equation}
+\begin{aligned}
+  E^* P\,\mathrm{diag}(W)\,P E u &= P_h\big[(W_0 + W_1) P_h u\big],\\
+  E^* P b &= P_h(b_0 + \bar{b}_1).
+\end{aligned}
+\end{equation}
+When $0 < 4L < A$, search angular harmonics are reused directly via $\hat{b}_{c,r,h} = \sum_{p \in c} w_p \sigma_h e^{-ih\alpha_p} \hat{Y}_{p,r,h}$ ($\sigma_h = 1$ for even $h$, $i$ for odd $h$) and even-order energy $\hat{e}_{c,r,2h} = \sum_{p \in c} w_p e^{-2ih\alpha_p} \hat{E}_{p,r,2h}$. Accepted class shifts $\delta_c$ (screened by finite-difference feedback gain $\gamma_{\mathrm{fb}} < 1$ or split-half centering curvature $H_g = I_2 - \bar{\Sigma}_{\mathrm{within}}/\sigma^2$ capped at $\le 1\text{ px}$) transport back to particle coordinates via $s' = s - \sum_p w_p R_{\alpha_p}^\top \delta_{c_p}$.
+
+\paragraph{Slice-shared global pose--shift search (Phase~1)}
+On the DC-excluded independent half-spectrum, $D_{njq} = E_n + 2\sum_{k \ne 0} C_{nk}^2 |P_{jk}|^2 - 4\Re\sum_{k \ne 0} \bar{P}_{jk} \tilde{Y}_{nqk}$ shares slice $P_{jk}$ and its energy across all shifts $q$. The optional WMMA path bounds row-scaled FP16/FP32-WMMA rounding via Cauchy--Schwarz to construct valid intervals $[D_{njq}^{\mathrm{lo}}, D_{njq}^{\mathrm{hi}}]$ and recomputes in FP32 only candidates satisfying $D_{njq}^{\mathrm{lo}} \le \tau$, where $\tau$ is the $N_{\mathrm{top}}$-th smallest $\min_q D_{njq}^{\mathrm{hi}}$.
+
+\paragraph{Shift-marginalized orientation sampler (Phase~1)}
+Given joint log-weights $s_{nqva}$ over shift $q$, viewing direction $v$, and in-plane angle $a$, log-domain marginalization yields $z_{nva} = \log\sum_q e^{s_{nqva}}$ and conditional shift probabilities $p(q \mid n, v, a) = e^{s_{nqva} - z_{nva}}$. Adding i.i.d.\ standard Gumbel noise $g_{nt}$ to normalized orientation log-probabilities $\log\pi_{nt}$ ($t=(v,a)$) selects $K=15$ orientations without replacement; denoting by $\kappa_n$ the 16th-ranked perturbed score, the unbiased Horvitz--Thompson weight \cite{horvitz1952ht,duffield2007priority,kool2019gumbel} is
+\begin{equation}
+  h_{nt} = \frac{\pi_{nt}}{1 - \exp\!\left[-\exp(\log\pi_{nt} - \kappa_n)\right]},
+\end{equation}
+maintaining $\mathbb{E}[h_{nt}\mathbf{1}_{t \in S_n}] = \pi_{nt}$ without renormalizing $h_{nt}$ to sum to 1.
+
+\paragraph{Support-bounded SGD accumulator (Phase~1)}
+With $m_t = h_{nt}/N$, shifted observation $U_{tk}$, prediction $F_{tk} = C_{nk}u_{tk}$, and residual $r_{tk} = F_{tk} - U_{tk}$, each sample deposits gradient $m_t w_k C_{nk} r_{tk}$ and row-sum curvature $m_t w_k C_{nk}^2$ to its eight trilinear neighbors. Because $|[R(k_x, k_y, 0)^\top]_j| \le r\max(1,\eta)$, accumulation is bounded to a compact half-grid of extent $L = \lfloor r\max(1,\eta) \rfloor + 2$ ($(L+1)(2L+1)^2$ voxels/partition) without omitting any in-band sample. Unbiased residual power restores conditional shift variance $\mathbb{E}_q|F - U_q|^2 = |F - \bar{U}|^2 + |Y_{nk}|^2 - |\bar{U}|^2$, and total weight satisfies $\sum_v \nu_v d_v = 2\sum_t\sum_{k \ne 0} m_t w_k C_{nk}^2$.
+
+\paragraph{Four-quadrant polar-ring global scorer (Phase~2)}
+For 256 uniform in-plane angles per turn, splitting cosine and negated-sine harmonic sums into even/odd orders $(\mathcal{C}^{\mathrm{e}}, \mathcal{C}^{\mathrm{o}}, \mathcal{S}^{\mathrm{e}}, \mathcal{S}^{\mathrm{o}})$ over only the first quadrant ($1 \le j < 64$) synthesizes all four quadrants simultaneously:
+\begin{align}
+  X_j &= \mathcal{C}^{\mathrm{e}} + \mathcal{S}^{\mathrm{e}} + \mathcal{C}^{\mathrm{o}} + \mathcal{S}^{\mathrm{o}}, &
+  X_{128+j} &= \mathcal{C}^{\mathrm{e}} + \mathcal{S}^{\mathrm{e}} - \mathcal{C}^{\mathrm{o}} - \mathcal{S}^{\mathrm{o}}, \nonumber\\
+  X_{128-j} &= \mathcal{C}^{\mathrm{e}} - \mathcal{S}^{\mathrm{e}} - \mathcal{C}^{\mathrm{o}} + \mathcal{S}^{\mathrm{o}}, &
+  X_{256-j} &= \mathcal{C}^{\mathrm{e}} - \mathcal{S}^{\mathrm{e}} + \mathcal{C}^{\mathrm{o}} - \mathcal{S}^{\mathrm{o}},
+\end{align}
+with axial angles ($j \in \{0,64,128,192\}$) evaluated separately and mapped to $s_{nqva} = (2\pi X_a/256^2 - E_{nva}/2)/T + \ell_{nq}$. A first pass stores only each $(q,v)$ row maximum $m_{qv} = \max_a s_{nqva}$ and shifted exponential sum $L_{qv} = \sum_a e^{s_{nqva}-m_{qv}}$, giving exact global normalization $Z_n = \sum_{q,v} e^{m_{qv}} L_{qv}$ while pruning all rows ranked below 16th in $m_{qv}$ before recomputing surviving rows to retrieve the exact Top-16 (reserving one slot per translation peak on multi-peak merge). Under $D_2$ symmetry, viewing directions are restricted to the $S^2$ spherical asymmetric unit after verifying template symmetry.
+
+\paragraph{Symmetric-paired local pose and 1D defocus scorer (Phase~3)}
+For local trial rotations $Q_j$ around $R_n$ and opposite shifts $\pm\delta_q$ around $s_n$, setting $\chi = \overline{C_{nk}S_{njk}}\,Y_{nk}e^{i\phi_k(s_n)}$ and $\psi = \phi_k(\delta_q)$ yields $\Re(\chi e^{\pm i\psi}) = \Re(\chi)\cos\psi \mp \Im(\chi)\sin\psi$, sharing cosine and sine accumulations across both signs while caching reference slices across a single CTF update. For symmetric 1D defocus steps $\pm\Delta$ (preserving astigmatism difference), with $x_k = \pi\lambda\Delta (k_x^2 + k_y^2)/(D_0 p_{\mathrm{pix}})^2$ and $C_k(\pm\Delta) = c_{0k}\cos x_k \pm c_{1k}\sin x_k$:
+\begin{equation}
+\begin{aligned}
+  C_k(\pm\Delta)^2 &= \tfrac{1}{2}(c_{0k}^2 + c_{1k}^2) + \tfrac{1}{2}(c_{0k}^2 - c_{1k}^2)\cos(2x_k)\\
+                   &\quad \pm c_{0k}c_{1k}\sin(2x_k),
+\end{aligned}
+\end{equation}
+sharing all constant and cosine terms across $\pm\Delta$ pairs.
+
+\paragraph{Shift-factorized FP64 backprojector (Phases~2 and~3)}
+Because candidate shifts $\delta_q$ at fixed orientation $t$ share identical 3D interpolation weights, shift phasors are pre-summed in 2D into $M_{tk} = \sum_q p_{tq} e^{i\phi_k(\delta_q)}$ and scalar mass $\rho_t = \sum_q p_{tq}$ (on a 9-point symmetric grid, $M_{tk} = p_{t0} + \sum_{j=1}^4[(p_{tj}^++p_{tj}^-)\cos\phi_k(\delta_j) + i(p_{tj}^+-p_{tj}^-)\sin\phi_k(\delta_j)]$). One weighted observation $w_k C_{nk} Y_{nk} e^{i\phi_k(s_n)} M_{tk}$ and weight $w_k C_{nk}^2 \rho_t$ per orientation are gridded into an 8-partition conflict-free FP64 volume before merging and boundary conjugation.
+
+\subsection{Friedel-real rank-5 annular micelle suppression (\texorpdfstring{$\Pi_n$}{Pi\_n}), per-half masking, and 1D Wiener filtering}
+\label{sec:micelle_methods}
+
+For detergent-solubilized membrane proteins, reference-free 2D spectral diagnostics compute the multiplicity-weighted radial power ratio $P(35\text{ \AA})/P(8\text{ \AA})$ across up to 4,096 uniformly subsampled particles, flagging micelle halos automatically when $\ge 2.5$ ($5.08$ on EMPIAR-10786). Within the low-resolution micelle annulus ($16\text{--}50\text{ \AA}$, shells $r_{\mathrm{lo}} \le r \le r_{\mathrm{hi}}$), disordered detergent fluctuations are modeled per shell in a Friedel-real rank-5 basis exploiting conjugate parity block separation: three purely real even angular modes $\{1, u^2 - v^2, 2uv\}$ and two purely imaginary odd modes $\{iu, iv\}$ (where $(u, v) = (k_x, k_y)/\|k\|_2$). Weighting each shell by $L_n C_n$ ($L_n = \mathrm{diag}(\sqrt{w_k})$) and orthonormalizing per shell via two-pass FP64 Modified Gram--Schmidt without singular value decomposition (SVD) yields orthogonal real and imaginary basis matrices $(Q_{\mathrm{re}}, Q_{\mathrm{im}})$. Cropping $V_{\mathrm{ref}}$ once to a tiny L1-resident cubic subvolume covering the annulus enables batched subtraction of the exact nuisance subspace energy from base local-cone residuals:
+\begin{equation}
+  \chi^2_{\Pi}(n, j, q) = d_{\mathrm{base}}(n, j, q) - \left\| Q_n^\top L_n \big(y_{n,q} - C_n s_{n,j}\big) \right\|_2^2,
+\end{equation}
+factorized across candidate orientations $j$ and shifts $q$ via $\|q_z - q_a\|_2^2 = \|q_z\|_2^2 + \|q_a\|_2^2 - 2\langle q_a, q_z\rangle$. To prevent cross-half mask overfitting during refinement, each half-set constructs its own soft solvent mask independently from its own low-passed ($20\text{--}15\text{ \AA}$) density via largest connected-component hole filling and cosine-tapered Euclidean distance expansion, paired with gold-standard 1D $\mathrm{FSC}_{\mathrm{true}}(r)$ radial Wiener filtering and a dynamic $r_{\mathrm{align}}$ resolution ceiling.
+
+\subsection{Asynchronous runtime configuration on Windows-native ROCm}
+
+On Windows-native ROCm~7.13, unless explicitly overridden for debugging, training and refinement entry points default to asynchronous GPU kernel submission with per-segment event synchronization. Correctness was verified across four independent processes in cross-rotation with NaN-prefilled output buffers (2,048 total tests, 100\% pass; bitwise identical E-step output; M-step $e_2 \le 4.754 \times 10^{-15}$ vs.\ CPU FP64; in-process replay $\le 1.865 \times 10^{-16}$).
+
+\subsection{Experimental datasets, benchmark workflows, cross-vendor replication, and RELION bridge}
+
+\paragraph{Three-platform core operator benchmark}
+Core E/M timings and adjointness checks (Table~\ref{tab:core_scaling}) executed the checksum-locked synthetic verification suite on chiral multi-Gaussian phantoms ($N=1,024$, $M=64$, $\mathrm{SNR}=0.2$) across $D \in \{64, 128, 192, 256, 320\}$ on AMD Radeon RX~9070~XT (16~GB, \texttt{gfx1201}, ROCm~7.13), NVIDIA GeForce RTX~5090 (32~GB, \texttt{sm\_120}, CUDA~12.8), and AMD Radeon~780M iGPU (\texttt{gfx1103}, ROCm~10.1), complemented on RX~9070~XT by $D=360\text{--}1024^3$ VRAM scaling, 265-variant \texttt{.amdgcn} ELF register inspection, and 2,947-particle EMPIAR-10028 interpolation\slsh oversampling comparisons.
+
+\paragraph{EMPIAR-10028 80S reconstruction and replication}
+Extracted $360 \times 360$ Bayesian-polished particles ($1.34\text{ \AA/px}$, $300\text{ kV}$, $C_s = 2.0\text{ mm}$) were packed without orientation or shift tables from $\sim 51\text{ GiB}$ of raw extracted stacks into a $17.6\text{ GiB}$ 3-band \texttt{int16} quantized Fourier half-spectrum cache (93,396 particles = $46,705 + 46,691$) streamed in mini-batches during reconstruction. The workflow restricted input metadata strictly to particle counts, CTF parameters, and particle indices while blocking reference map paths, using $Q=9$ quadrature, white-noise $C_1$ initialization (seed~421), and Phase~1 shell cutoff~16 ($30.15\text{ \AA}$). Resolution used Rosenthal--Henderson $0.143$ gold-standard half-map FSC \cite{rosenthal2003optimal} with Chen et al.\ \cite{chen2013fsc} phase-randomization correction (4 repeats) and Guinier sharpening; rigid validation rasterized PDB 3J79 + 3J7A at 5\% peak binary mask (0 atoms moved), reporting map-to-model $\mathrm{FSC}_{0.5}$. Cross-vendor replication ran the identical \texttt{v0.2.3} commit and checksum-verified sanitized inputs on NVIDIA RTX~5090 (Ubuntu~26.04, Python~3.13, PyTorch~2.10.0, Triton~3.6.0 across CUDA~12.8 + driver~580.196.07, CUDA~13.0 + driver~580.196.07, and exclusive CUDA~13.0 + driver~620.73.04; zero numerical kernel edits, 4-line CUDA device-admission patch only) and on an AMD Radeon~780M iGPU + Ryzen~7~8745H host (Python~3.14, PyTorch~2.14.0+ROCm~10.1.0, HIP~7.16, Triton~3.8.0; Stages~0--local~3 on 780M iGPU, local~4--6 and defocus polishing resumed from identical level-3 checkpoints via AVX-512\slsh OpenMP CPU continuation after \texttt{amdgpu} MES queue evictions, cross-checked against CPU FP64 references and a mixed CPU-score\slsh GPU-update half-1 control).
+
+\paragraph{EMPIAR-10786 Class~A GPCR reconstruction}
+All \GPCRParticles\ pre-selected particles of SP6-11--\hspace{0pt}NK1R--\hspace{0pt}miniG$_{\mathrm{s/q70}}$--\hspace{0pt}G$\beta\gamma$--\hspace{0pt}Nb35 in LMNG\slsh GDN\slsh CHS micelle ($320 \times 320$, $0.835\text{ \AA/px}$, $C_1$) \cite{harris2022nk1r} were HTTP \texttt{Range}-streamed directly from EBI (reading only slice indices and CTF columns, zeroing 38 corrupt\slsh non-finite slices) into a $\sim 9.1\text{ GiB}$ 3-band \texttt{int16} compact cache with deterministic even/odd half-split ($29,963 + 29,963$). The reconstruction restricted metadata to particle counts, CTF parameters, and indices, and enforced a runtime file-access restriction denying access to external STAR files, \texttt{EMD-24572}, and \texttt{PDB 7RMI}. Stage~0 (32 classes/half, 8+2 passes) and Phase~1 ($C_1$, $128^3$, $Q=9$, shell~20 = $13.4\text{ \AA}$) handed off via checksum-verified checkpoints to Phase~2 (4 global polar passes, $1,024 \to 8,192$ views, $r_{\mathrm{recon}} > r_{\mathrm{align}}$, per-half soft masks, $50\text{ \AA}$ high-pass) and Phase~3 (five multi-scale local rounds, $128^3 \to 192^3 \to 320^3$, $12.0^\circ \to 0.80^\circ$, GPU rank-5 $\Pi_n$ on 16--50~\AA, per-half soft masks, 1D $\mathrm{FSC}_{\mathrm{true}}(r)$ Wiener filter, final paired 1D defocus refinement). Post-hoc read-only validation docked PDB 7RMI (7,205 heavy atoms, 0 moved) and compared against \texttt{EMD-24572} and a deposited-pose single-pass reference under the identical post-processing mask.
+
+\paragraph{EMPIAR-10335 4~px shift-perturbed streptavidin evaluation}
+All 11,402 Bayesian-polished particles ($128 \times 128$, $1.072\text{ \AA/px}$, 405 checksum-verified stacks) were split $5,701 + 5,701$, re-centered in Fourier space from deposited STAR origins after zeroing DC\slsh Nyquist axes, and perturbed deterministically ($r \sim U(3.5, 4.5)$ drawn before $\theta \sim U(-\pi,\pi)$; mean $3.999\text{ px}$, RMS $4.009\text{ px}$). Phase~1 ran 600 steps (49-point shift grid, $K=15$, $D_2$ screening\slsh verification at steps 360/420); Phase~2 inherited a $6\text{ \AA}$ seed and Phase~1 posterior mean shifts under the 95\% ($\sigma=2\text{ px}$) / 5\% ($\sigma=10\text{ px}$) shift prior $S_{\mathrm{mean}}$ across six $D_2$ asymmetric-unit passes with pass-4 peak selection; Phase~3 ran four local EM passes plus $\pm 400\text{ \AA}$ ($50\text{ \AA}$ step) 1D defocus search for native $128^3$ and $1.5\times$ ($192^3 \to 128^3$) outputs. Robust FSC averaged 128 high-frequency phase randomizations under the fixed Phase~2 mask (shells 43--58; 2,500-bootstrap 95\% CI); rigid PDB 6J6K chains A--D used $\sigma = 1\text{ \AA}$ Gaussian rasterization and a 5\% peak mask.
+
+\paragraph{Native RELION~3.0--5 integration and distributed sharding}
+The \texttt{triton-\allowbreak cryoem-\allowbreak relion} package parses RELION~3.0 and RELION~3.1\slsh 4\slsh 5 STAR metadata, bijectively maps ZYZ Euler angles, pixel/\AA\ origins, dark-protein contrast inversion, and all-zero RELION~4/5 Zernike arrays (explicitly rejecting non-zero higher-order aberrations or beam tilt), exposes all six External job modes (2D classification, \textit{ab initio} modeling, global search, local\slsh defocus refinement, full \textit{ab initio} reconstruction, and oversampled 3D backprojection) plus \texttt{--external\_\allowbreak reconstruct}, writes standard unfiltered half-maps, output-node metadata, and job exit\slsh abort markers, and is verified by 29 automated integration tests. A separate 2D particle-by-pose distributed sharding module is validated by 49 \texttt{Gloo}/GPU tests.
+
+% =============================================================================
+% AVAILABILITY, CONTRIBUTIONS & REFERENCES
+% =============================================================================
+\section*{Code and Data Availability}
+{\footnotesize\raggedright
+TritonCryoEM (\texttt{v0.2.3}) source code, mathematical operator derivations, reproducibility tutorials for all three datasets, and RELION~3.0--5 integration documentation are openly available under the MIT License at \href{https://github.com/M1yahanya-Yu/TritonCryoEM}{\texttt{github.com/M1yahanya-Yu/TritonCryoEM}} and archived on Zenodo under Concept DOI \href{https://doi.org/10.5281/zenodo.25093950}{\texttt{10.5281/zenodo.25093950}}. Deposited 80S density maps, half-maps, masks, Coot-relaxed coordinates, and wwPDB OneDep reports are archived at \href{https://doi.org/10.5281/zenodo.25140511}{\texttt{10.5281/zenodo.25140511}}. Experimental particle stacks and reference models are publicly available from EMPIAR (EMPIAR-10028, EMPIAR-10335, EMPIAR-10786), EMDB (EMD-2660, EMD-24572), and RCSB PDB (3J79, 3J7A, 7RMI, 6J6K).\par}
+
+\section*{Author Contributions}
+{\footnotesize\raggedright
+\textbf{G.L.} conceived and led the study, established the checksum-locked numerical verification suite, designed and implemented the core \texttt{v0.1.2}--\texttt{v0.2.3} Triton operators, factorized Stage~0--Phase~3 workflow, rank-5 annular micelle-suppression operator, and RELION~3.0--5 integration, performed AMD RDNA~4 profiling and EMPIAR-10028, EMPIAR-10786, and EMPIAR-10335 reconstructions, and wrote the manuscript. \textbf{Z.Z.} engineered the hardware-adaptive M-step auto-dispatcher and non-atomic E-step dispatch threshold in the core operator library, designed and executed the independent cross-vendor NVIDIA RTX~5090 (CUDA~12.8 and~13.0) and AMD Radeon~780M iGPU / Ryzen~7~8745H CPU replication and verification experiments on EMPIAR-10028, and contributed to cross-architecture performance analysis. Both authors reviewed and approved the draft.\par}
+
+\section*{Competing Interests and Funding}
+{\footnotesize\raggedright
+The authors declare no competing financial or commercial interests. This work received no external targeted grant or corporate funding.\par}
+
+{\let\oldthebibliography\thebibliography
+\renewcommand{\thebibliography}[1]{\oldthebibliography{#1}\scriptsize\raggedright\setlength{\itemsep}{0.6pt}\setlength{\parskip}{0pt}\setlength{\parsep}{0pt}}
+\begin{thebibliography}{32}
+\bibitem{scheres2012jmb} Scheres, S.~H.~W. A Bayesian view on cryo-EM structure determination. \textit{J.\ Mol.\ Biol.} \textbf{415}, 406--418 (2012).
+\bibitem{scheres2012relion} Scheres, S.~H.~W. RELION: implementation of a Bayesian approach to cryo-EM structure determination. \textit{J.\ Struct.\ Biol.} \textbf{180}, 519--530 (2012).
+\bibitem{cheng2015primer} Cheng, Y., Grigorieff, N., Penczek, P.~A. \& Walz, T. A primer to single-particle cryo-electron microscopy. \textit{Cell} \textbf{161}, 438--449 (2015).
+\bibitem{punjani2017cryosparc} Punjani, A., Rubinstein, J.~L., Fleet, D.~J. \& Brubaker, M.~A. cryoSPARC: algorithms for rapid unsupervised cryo-EM structure determination. \textit{Nat.\ Methods} \textbf{14}, 290--296 (2017).
+\bibitem{cryosparcv5hw2026} Structura Biotechnology Inc. \textit{CryoSPARC v5 Hardware \& System Requirements Guide}. \url{https://guide.cryosparc.com} (2026).
+\bibitem{kimanius2016relion2} Kimanius, D., Forsberg, B.~O., Scheres, S.~H.~W. \& Lindahl, E. Accelerated cryo-EM structure determination with parallelisation using GPUs in RELION-2. \textit{eLife} \textbf{5}, e18722 (2016).
+\bibitem{burt2024relion5} Burt, A. \textit{et al.} An image processing pipeline for electron cryo-tomography in RELION-5. \textit{FEBS Open Bio} \textbf{14}, 1788--1804 (2024).
+\bibitem{zhong2021cryodrgn} Zhong, E.~D., Bepler, T., Berger, B. \& Davis, J.~H. CryoDRGN: reconstruction of heterogeneous cryo-EM structures using neural networks. \textit{Nat.\ Methods} \textbf{18}, 176--185 (2021).
+\bibitem{levy2022cryoai} Levy, A. \textit{et al.} CryoAI: amortized inference of poses for \textit{ab initio} reconstruction of 3D molecular volumes from real cryo-EM images. \textit{ECCV} (2022).
+\bibitem{levy2022cryofire} Levy, A. \textit{et al.} CryoFIRE: amortized inference for heterogeneous reconstruction in cryo-EM. \textit{NeurIPS} \textbf{35}, 13038--13049 (2022).
+\bibitem{kimanius2022sparse} Kimanius, D., Jamali, K. \& Scheres, S.~H.~W. Sparse Fourier backpropagation in cryo-EM reconstruction. \textit{NeurIPS} \textbf{35}, 14412--14425 (2022).
+\bibitem{tegunov2026torchprojectors} Tegunov, D. \texttt{torch-projectors}: a high-performance differentiable projection library for PyTorch. \textit{bioRxiv} \href{https://doi.org/10.64898/2026.03.10.710885}{2026.03.10.710885} (2026).
+\bibitem{strelak2019gpu} St\v{r}el\'{a}k, D., Filipovi\v{c}, J., Jim\'{e}nez-Moreno, A., Carazo, J.~M. \& Sorzano, C.~O.~S. Acceleration of 3D Fourier reconstruction in Xmipp/Scipion on GPUs. \textit{Int.\ J.\ High Perform.\ Comput.\ Appl.} \textbf{33}, 948--959 (2019).
+\bibitem{tillet2019triton} Tillet, P., Kung, H.~T. \& Cox, D. Triton: an intermediate language and compiler for tiled neural network computations. \textit{Proc.\ ACM MAPL}, 10--19 (2019).
+\bibitem{scalefold2024} Zhu, F. \textit{et al.} ScaleFold: reducing AlphaFold initial training time to 10 hours. Preprint at \href{https://arxiv.org/abs/2404.11068}{arXiv:2404.11068} (2024).
+\bibitem{geak2025} AMD Research. GEAK: introducing Triton kernel AI agent \& evaluation benchmarks. Preprint at \href{https://arxiv.org/abs/2507.23194}{arXiv:2507.23194} (2025).
+\bibitem{gpuphysbench2026} GPUPhysBench Contributors. GPUPhysBench: benchmarking coding agents for correct and efficient GPU physics simulation. Preprint at \href{https://arxiv.org/abs/2609.35639}{arXiv:2609.35639} (2026).
+\bibitem{cryoanalysisbench2026} OpenAI \& Ligo Biosciences. CryoAnalysisBench: evaluating autonomous AI agents for cryo-electron microscopy structure determination. Technical report (2026).
+\bibitem{rosenthal2003optimal} Rosenthal, P.~B. \& Henderson, R. Optimal determination of particle orientation, absolute hand, and contrast loss in single-particle electron cryomicroscopy. \textit{J.\ Mol.\ Biol.} \textbf{333}, 721--745 (2003).
+\bibitem{chen2013fsc} Chen, S. \textit{et al.} High-resolution noise substitution to measure overfitting and validate resolution in 3D structure determination by single particle electron cryomicroscopy. \textit{Ultramicroscopy} \textbf{135}, 24--35 (2013).
+\bibitem{openai2026atg} OpenAI. Arithmetic tensor geometry. Preprint at \url{https://github.com/openai/math} (2026).
+\bibitem{horvitz1952ht} Horvitz, D.~G. \& Thompson, D.~J. A generalization of sampling without replacement from a finite universe. \textit{J.\ Am.\ Stat.\ Assoc.} \textbf{47}, 663--685 (1952).
+\bibitem{duffield2007priority} Duffield, N., Lund, C. \& Thorup, M. Priority sampling for estimation of arbitrary subset sums. \textit{J.\ ACM} \textbf{54}(6), 32 (2007).
+\bibitem{kool2019gumbel} Kool, W., van Hoof, H. \& Welling, M. Stochastic beams and where to find them: the Gumbel-top-$k$ trick for sampling sequences without replacement. \textit{Proc.\ ICML} (2019).
+\bibitem{wong2014empiar10028} Wong, W. \textit{et al.} Cryo-EM structure of the \textit{Plasmodium falciparum} 80S ribosome bound to the anti-protozoan drug emetine. \textit{eLife} \textbf{3}, e03080 (2014).
+\bibitem{emsley2010coot} Emsley, P., Lohkamp, B., Scott, W.~G. \& Cowtan, K. Features and development of \textit{Coot}. \textit{Acta Crystallogr.\ D} \textbf{66}, 486--501 (2010).
+\bibitem{harris2022nk1r} Harris, J.~A. \textit{et al.} Selective G protein signaling driven by substance P-neurokinin receptor dynamics. \textit{Nat.\ Chem.\ Biol.} \textbf{18}, 109--115 (2022).
+\bibitem{han2020graphene} Han, Y. \textit{et al.} High-yield monolayer graphene grids for near-atomic resolution cryoelectron microscopy. \textit{Proc.\ Natl.\ Acad.\ Sci.\ USA} \textbf{117}, 1009--1014 (2020).
+\bibitem{fan2019streptavidin} Fan, X. \textit{et al.} Single particle cryo-EM reconstruction of 52~kDa streptavidin at 3.2~\AA\ resolution. \textit{Nat.\ Commun.} \textbf{10}, 2386 (2019).
+\bibitem{tegunov2019m} Tegunov, D. \& Cramer, P. Real-time cryo-electron microscopy data preprocessing with Warp. \textit{Nat.\ Methods} \textbf{16}, 1146--1152 (2019).
+\bibitem{wolf2006ewald} Wolf, M., DeRosier, D.~J. \& Grigorieff, N. Ewald sphere correction for single-particle electron microscopy. \textit{Ultramicroscopy} \textbf{106}, 376--382 (2006).
+\bibitem{russo2018ewald} Russo, C.~J. \& Henderson, R. Ewald sphere correction using a single side-band image processing algorithm. \textit{Ultramicroscopy} \textbf{187}, 26--33 (2018).
+\end{thebibliography}
+}
+
+\end{document}

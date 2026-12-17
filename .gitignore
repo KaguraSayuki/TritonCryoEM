@@ -44,7 +44,11 @@ figures/_*
 figures/candidates_80S/
 显卡表现/
 paper/*
-!paper/TritonCryoEM_bioRxiv_Preprint.pdf
+!paper/TritonCryoEM_v023_Preprint.pdf
+!paper/manuscript_v023_draft.tex
+!paper/fig1_v023_workflow_en.png
+!paper/fig2_v023_core_em_en.png
+!paper/fig6_v023_cross_platform_en.png
 reports/
 benchmarks/friend_returns/
 benchmarks/results/empiar10028_v012/full94k_coot_3j79/

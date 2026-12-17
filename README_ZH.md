@@ -1,7 +1,8 @@
 # TritonCryoEM (`v0.2.3`) —— 中文说明文档
 
-**[English README](README.md) | 中文文档 | [复现图 1–3：80S](docs/EMPIAR_10028_ZH.md) · [链霉亲和素](docs/EMPIAR_10335_ZH.md) · [GPCR](docs/EMPIAR_10786_ZH.md) | [当前活跃算子数学实现 (docs/V023_ACTIVE_OPERATORS_ZH.md)](docs/V023_ACTIVE_OPERATORS_ZH.md) | [算子与流程选型指南 (docs/OPERATOR_SELECTION_GUIDE_ZH.md)](docs/OPERATOR_SELECTION_GUIDE_ZH.md) | [版本演进路线图 (docs/ROADMAP_ZH.md)](docs/ROADMAP_ZH.md)**
+**[English README](README.md) | 中文文档 | [论文预印本 PDF (v0.2.3)](paper/TritonCryoEM_v023_Preprint.pdf) | [复现图 1–3：80S](docs/EMPIAR_10028_ZH.md) · [链霉亲和素](docs/EMPIAR_10335_ZH.md) · [GPCR](docs/EMPIAR_10786_ZH.md) | [当前活跃算子数学实现 (docs/V023_ACTIVE_OPERATORS_ZH.md)](docs/V023_ACTIVE_OPERATORS_ZH.md) | [算子与流程选型指南 (docs/OPERATOR_SELECTION_GUIDE_ZH.md)](docs/OPERATOR_SELECTION_GUIDE_ZH.md) | [版本演进路线图 (docs/ROADMAP_ZH.md)](docs/ROADMAP_ZH.md)**
 
+[![预印本 PDF](https://img.shields.io/badge/%E9%A2%84%E5%8D%B0%E6%9C%AC_PDF-v0.2.3-8B1E3F.svg)](paper/TritonCryoEM_v023_Preprint.pdf)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1AtxKD1TFsxyppoJvQfzZQDQEpY5BNyFt)
 [![代码 DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25093950.svg)](https://doi.org/10.5281/zenodo.25093950)
 [![密度图与 wwPDB 质检报告](https://img.shields.io/badge/Zenodo_%E5%AF%86%E5%BA%A6%E5%9B%BE%E4%B8%8E_wwPDB-10.5281%2Fzenodo.25140511-1678C2.svg)](https://doi.org/10.5281/zenodo.25140511)
@@ -20,6 +21,7 @@
 
 | 目标 | 入口 | 成本 |
 |---|---|---|
+| 阅读方法论文预印本（`v0.2.3`） | [paper/TritonCryoEM_v023_Preprint.pdf](paper/TritonCryoEM_v023_Preprint.pdf)（[LaTeX 源码](paper/manuscript_v023_draft.tex)） | 13 页英文双栏正式预印本 |
 | 检查 GPU 与 Python 环境是否可用 | [教程第 1 步](docs/EMPIAR_10028_ZH.md#1-先用四张合成颗粒检查环境)：四张合成颗粒、两项测试 | 数分钟，无需下载数据 |
 | 复现图 1（80S，3.12 Å） | [docs/EMPIAR_10028_ZH.md](docs/EMPIAR_10028_ZH.md)（[English](docs/EMPIAR_10028.md)） | 下载约 51 GiB，RX 9070 XT 上约 48 分钟 |
 | 复现图 2（链霉亲和素，2.64 Å） | [docs/EMPIAR_10335_ZH.md](docs/EMPIAR_10335_ZH.md)（[English](docs/EMPIAR_10335.md)） | 下载约 753 MB，RX 9070 XT 上 Phase 1–3 计算约 7.5 分钟 |
@@ -507,6 +509,10 @@ triton-cryoem/
 ├── figures/                             # 统一 300-DPI 图集（基线图 + v020/ 子目录）
 │   ├── fig1..fig4 & fig_workflow_*      # 核心算子示意、Roofline 与全栈 80S 总览
 │   └── v020/                            # v0.2.x 精修、从头建模、80S、10335 与 GPCR 图
+├── paper/                               # v0.2.3 方法论文预印本 PDF、LaTeX 源码与配图
+│   ├── TritonCryoEM_v023_Preprint.pdf   # 13 页英文双栏正式预印本
+│   ├── manuscript_v023_draft.tex        # 可直接编译的 LaTeX 源码
+│   └── fig{1,2,6}_v023_*_en.png         # 流程总览、核心算子架构与三平台跨厂商对比图
 ├── benchmarks/                          # 分类的硬件与冷冻电镜基准测试套件
 │   ├── cryoem/                          # 真实生物数据管线 (EMPIAR-10028、EMPIAR-10335 与 EMPIAR-10786)
 │   ├── plotting/                        # 出图脚本、多卡汇总器与 README JSON 同步
@@ -529,6 +535,6 @@ triton-cryoem/
 
 ## 开源许可、引用与数据致谢
 
-- **许可与归档 DOI：** 代码采用 MIT 许可（`v0.2.3`；软件概念 DOI [`10.5281/zenodo.25093950`](https://doi.org/10.5281/zenodo.25093950)，[`CITATION.cff`](CITATION.cff)）。重构的三维密度图、未滤波半图、掩膜、局部弛豫坐标及 wwPDB OneDep 验证 PDF 由 Gongyu Liu（`0009-0003-3700-0290`）归档于数据集概念 DOI [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511)（[首版](https://zenodo.org/records/25140512)，**CC BY 4.0**）。描述 `v0.2.3` 的预印本正在准备中。
+- **许可与归档 DOI：** 代码采用 MIT 许可（`v0.2.3`；软件概念 DOI [`10.5281/zenodo.25093950`](https://doi.org/10.5281/zenodo.25093950)，[`CITATION.cff`](CITATION.cff)）。重构的三维密度图、未滤波半图、掩膜、局部弛豫坐标及 wwPDB OneDep 验证 PDF 由 Gongyu Liu（`0009-0003-3700-0290`）归档于数据集概念 DOI [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511)（[首版](https://zenodo.org/records/25140512)，**CC BY 4.0**）。描述 `v0.2.3` 的方法论文预印本已发布于 [`paper/TritonCryoEM_v023_Preprint.pdf`](paper/TritonCryoEM_v023_Preprint.pdf)（[LaTeX 源码](paper/manuscript_v023_draft.tex)）。
 - **公开冷冻电镜数据集：** **EMPIAR-10028**（恶性疟原虫 80S 核糖体，Wong et al., *eLife* 2014；**EMD-2660** / **PDB 3J79, 3J7A**）、**EMPIAR-10335**（单层石墨烯上的 52 kDa 链霉亲和素，Han et al., *PNAS* 2020；**EMD-20907** / **PDB 6J6K**）与 **EMPIAR-10786**（人源 NK1R–miniGs/q70 A 类 GPCR 复合物，Harris et al., *Nat. Chem. Biol.* 2022；**EMD-24572** / **PDB 7RMI**）。
 - **基线参考：** 跨厂商 C++/CUDA 对照使用 [`warpem/torch-projectors`](https://github.com/warpem/torch-projectors)（`v0.13.1`, Tegunov et al.）。

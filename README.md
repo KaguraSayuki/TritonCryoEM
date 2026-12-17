@@ -1,7 +1,8 @@
 # TritonCryoEM (`v0.2.3`)
 
-**English | [中文文档 (README_ZH.md)](README_ZH.md) | [Reproduce Figures 1–3: 80S](docs/EMPIAR_10028.md) · [Streptavidin](docs/EMPIAR_10335.md) · [GPCR](docs/EMPIAR_10786.md) | [Mathematical Implementation of the Active Operators (docs/V023_ACTIVE_OPERATORS.md)](docs/V023_ACTIVE_OPERATORS.md) | [Operator Selection Guide (docs/OPERATOR_SELECTION_GUIDE.md)](docs/OPERATOR_SELECTION_GUIDE.md) | [Version Roadmap (docs/ROADMAP.md)](docs/ROADMAP.md)**
+**English | [中文文档 (README_ZH.md)](README_ZH.md) | [Preprint PDF (v0.2.3)](paper/TritonCryoEM_v023_Preprint.pdf) | [Reproduce Figures 1–3: 80S](docs/EMPIAR_10028.md) · [Streptavidin](docs/EMPIAR_10335.md) · [GPCR](docs/EMPIAR_10786.md) | [Mathematical Implementation of the Active Operators (docs/V023_ACTIVE_OPERATORS.md)](docs/V023_ACTIVE_OPERATORS.md) | [Operator Selection Guide (docs/OPERATOR_SELECTION_GUIDE.md)](docs/OPERATOR_SELECTION_GUIDE.md) | [Version Roadmap (docs/ROADMAP.md)](docs/ROADMAP.md)**
 
+[![Preprint PDF](https://img.shields.io/badge/Preprint_PDF-v0.2.3-8B1E3F.svg)](paper/TritonCryoEM_v023_Preprint.pdf)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1AtxKD1TFsxyppoJvQfzZQDQEpY5BNyFt)
 [![Code DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25093950.svg)](https://doi.org/10.5281/zenodo.25093950)
 [![Maps & wwPDB Reports](https://img.shields.io/badge/Zenodo_Maps_%26_wwPDB-10.5281%2Fzenodo.25140511-1678C2.svg)](https://doi.org/10.5281/zenodo.25140511)
@@ -20,6 +21,7 @@
 
 | Goal | Entry point | Cost |
 |---|---|---|
+| Read the methodology preprint (`v0.2.3`) | [paper/TritonCryoEM_v023_Preprint.pdf](paper/TritonCryoEM_v023_Preprint.pdf) ([LaTeX source](paper/manuscript_v023_draft.tex)) | 13-page two-column PDF |
 | Check that your GPU and Python environment work | [Tutorial step 1](docs/EMPIAR_10028.md#1-test-the-setup-with-four-synthetic-particles): four synthetic particles, two tests | A few minutes, no data download |
 | Reproduce Figure 1 (80S, 3.12 Å) | [docs/EMPIAR_10028.md](docs/EMPIAR_10028.md) ([中文](docs/EMPIAR_10028_ZH.md)) | ~51 GiB download, ~48 min on an RX 9070 XT |
 | Reproduce Figure 2 (streptavidin, 2.64 Å) | [docs/EMPIAR_10335.md](docs/EMPIAR_10335.md) ([中文](docs/EMPIAR_10335_ZH.md)) | ~753 MB download, ~7.5 min of Phase 1–3 compute on an RX 9070 XT |
@@ -507,6 +509,10 @@ triton-cryoem/
 ├── figures/                             # Unified 300-DPI figures (core baseline + v020/ subfolder)
 │   ├── fig1..fig4 & fig_workflow_*      # Core operator schematics, Roofline & full-stack 80S overview
 │   └── v020/                            # v0.2.x refinement, Ab-Initio, 80S, 10335 & GPCR figures
+├── paper/                               # v0.2.3 methodology preprint PDF, LaTeX source & figures
+│   ├── TritonCryoEM_v023_Preprint.pdf   # 13-page two-column English preprint
+│   ├── manuscript_v023_draft.tex        # Compilable LaTeX source
+│   └── fig{1,2,6}_v023_*_en.png         # Workflow, core operator & three-platform comparison figures
 ├── benchmarks/                          # Categorized hardware & cryo-EM benchmark suite
 │   ├── cryoem/                          # Real biological pipelines (EMPIAR-10028, EMPIAR-10335 & EMPIAR-10786)
 │   ├── plotting/                        # Figure renderers, multi-GPU aggregator & README JSON sync
@@ -529,6 +535,6 @@ triton-cryoem/
 
 ## License, Citation & Data Acknowledgments
 
-- **License & Archival DOIs:** Code is MIT-licensed (`v0.2.3`; Software Concept DOI [`10.5281/zenodo.25093950`](https://doi.org/10.5281/zenodo.25093950), [`CITATION.cff`](CITATION.cff)). Reconstructed 3D maps, unfiltered half-maps, masks, locally relaxed coordinates, and official wwPDB OneDep PDFs are archived by Gongyu Liu (`0009-0003-3700-0290`) under Dataset Concept DOI [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511) ([Release 1](https://zenodo.org/records/25140512), **CC BY 4.0**). A preprint describing `v0.2.3` is in preparation.
+- **License & Archival DOIs:** Code is MIT-licensed (`v0.2.3`; Software Concept DOI [`10.5281/zenodo.25093950`](https://doi.org/10.5281/zenodo.25093950), [`CITATION.cff`](CITATION.cff)). Reconstructed 3D maps, unfiltered half-maps, masks, locally relaxed coordinates, and official wwPDB OneDep PDFs are archived by Gongyu Liu (`0009-0003-3700-0290`) under Dataset Concept DOI [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511) ([Release 1](https://zenodo.org/records/25140512), **CC BY 4.0**). The `v0.2.3` methodology preprint is available at [`paper/TritonCryoEM_v023_Preprint.pdf`](paper/TritonCryoEM_v023_Preprint.pdf) ([LaTeX source](paper/manuscript_v023_draft.tex)).
 - **Public Cryo-EM Datasets:** **EMPIAR-10028** (*P. falciparum* 80S ribosome, Wong et al., *eLife* 2014; **EMD-2660** / **PDB 3J79, 3J7A**), **EMPIAR-10335** (52 kDa streptavidin on monolayer graphene, Han et al., *PNAS* 2020; **EMD-20907** / **PDB 6J6K**), and **EMPIAR-10786** (human NK1R–miniGs/q70 Class A GPCR, Harris et al., *Nat. Chem. Biol.* 2022; **EMD-24572** / **PDB 7RMI**).
 - **Baseline Reference:** Cross-vendor C++/CUDA comparisons use [`warpem/torch-projectors`](https://github.com/warpem/torch-projectors) (`v0.13.1`, Tegunov et al.).
