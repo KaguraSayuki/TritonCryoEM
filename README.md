@@ -358,6 +358,7 @@ On a fixed-pose 2,947-particle EMPIAR-10028 gridding comparison (`E = 0`), $1.5\
 | Linux / Windows | RTX 5090 | `2.10.0+cu128` / `2.12.0+cu132` | Operator matrix (`cu128` / `cu132` columns) |
 | Linux | Instinct MI50 (`gfx906`; driver reports Radeon Pro VII) | `2.9.1+rocm6.3` | Operator matrix |
 | not recorded | Radeon 780M (`gfx1103`) | `2.14.0+rocm10.1.0`, Triton 3.8.0 | Operator matrix |
+| macOS 27.4 | Apple M2 Pro | `2.15.0` | [Metal operators, RELION and Phase 1](docs/APPLE_SILICON.md) |
 
 The Linux end-to-end runtimes of the three tutorials have not been measured separately.
 

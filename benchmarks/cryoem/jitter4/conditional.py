@@ -1,76 +1,78 @@
 """Streaming shift marginal for the dedicated half-run. No oracle inputs."""
 import math
 import torch
-import triton
-import triton.language as tl
-from triton_cryoem.polar_ring_fft import (_static_harmonic_mm, _quadrant_coefficients,
-    _polar_synthesize_rows, gumbel_ht_weights)
+from triton_cryoem.polar_ring_fft import triton, gumbel_ht_weights, _static_harmonic_mm, _quadrant_coefficients
 from triton_cryoem.ab_initio import _gradient, evaluate_ctf, fourier_coordinates, project_fourier
-from triton_cryoem._polar_row_topk import _synthesize
 
 D, K, Q, A = 128, 15, 49, 256
 
-@triton.jit
-def _reduce_shift(C,E,F,P,L,Z,V:tl.constexpr, NQ:tl.constexpr, NA:tl.constexpr,
-                  H:tl.constexpr, BM:tl.constexpr):
-    # One workgroup per (particle,view). Only one small view shard is materialized.
-    n, v = tl.program_id(0),tl.program_id(1)
-    a = tl.arange(0,NA)
-    mx = tl.full((NA,),-float('inf'),tl.float32)
-    sm = tl.zeros((NA,),tl.float32)
-    for block in range(tl.cdiv(NQ,BM)):
-        q = block*BM+tl.arange(0,BM)
-        rows = q*V+v
-        score = _polar_synthesize_rows(C,E,F,P,n,rows,q<NQ,NQ,V,H,NA,
-                     1.,False,BM,128,NQ*V*H,H,1,0,True,NQ,1)
-        tl.store(L+((n*NQ*V+rows[:,None])*NA+a[None,:]),score,q[:,None]<NQ)
-        new = tl.maximum(mx,tl.max(score,0))
-        sm = sm*tl.exp(mx-new)+tl.sum(tl.exp(score-new[None,:]),0)
-        mx = new
-    tl.store(Z+(n*V+v)*NA+a,mx+tl.log(sm))
+# The translation quadrature and CLI helpers are also used on CPU-only hosts.
+if triton is not None:
+    import triton.language as tl
+    from triton_cryoem.polar_ring_fft import _polar_synthesize_rows
+    from triton_cryoem._polar_row_topk import _synthesize
 
-@triton.jit
-def _quadrant_shifts(C, E, F, P, L, Z, Selected, V: tl.constexpr,
-                     NQ: tl.constexpr, SH: tl.constexpr, KEEP: tl.constexpr,
-                     BM: tl.constexpr, VIEW_FIRST: tl.constexpr = False, RA=None, RB=None,
-                     SHIFT_CONTIGUOUS: tl.constexpr = False):
-    # C already has layout [64, B*Q, V]. A full pass computes the shift
-    # marginal for every angle. Replay exactly the same FP32 contractions
-    # for the selected orientations, retaining just their Q conditional logits.
-    # For the dense pass adjacent views read neighboring complex values.
-    # Schedule them together so the same cache line serves multiple groups.
-    if VIEW_FIRST:
-        j, n = tl.program_id(0), tl.program_id(1)
-    else:
-        n, j = tl.program_id(0), tl.program_id(1)
-    a = tl.arange(0, 256)
-    if Selected is None:
-        v = j
-        mx = tl.full((256,), -float('inf'), tl.float32)
-        sm = tl.zeros((256,), tl.float32)
-    else:
-        index = tl.load(Selected + n*KEEP + j).to(tl.int32)
-        v = index // 256
-    for block in range(tl.cdiv(NQ, BM)):
-        q = block*BM + tl.arange(0, BM)
-        # Never load an out-of-range shift, including for the final particle.
-        rows = tl.where(q < NQ, q, 0)*V + v
-        scores = _synthesize(C, E, F, P, n, rows, 0, NQ, V, NQ*V, SH,
-                             1., True, NQ, 1, False, True, RA, RB, SHIFT_CONTIGUOUS)
-        if Selected is None:
-            scores = tl.where(q[:, None] < NQ, scores, -float('inf'))
-            if L is not None:
-                if n < 2:
-                    tl.store(L + (n*NQ*V + rows[:, None])*256 + a[None, :], scores,
-                             q[:, None] < NQ)
-            new = tl.maximum(mx, tl.max(scores, 0))
-            sm = sm*tl.exp(mx-new) + tl.sum(tl.exp(scores-new[None, :]), 0)
+    @triton.jit
+    def _reduce_shift(C,E,F,P,L,Z,V:tl.constexpr, NQ:tl.constexpr, NA:tl.constexpr,
+                      H:tl.constexpr, BM:tl.constexpr):
+        # One workgroup per (particle,view). Only one small view shard is materialized.
+        n, v = tl.program_id(0),tl.program_id(1)
+        a = tl.arange(0,NA)
+        mx = tl.full((NA,),-float('inf'),tl.float32)
+        sm = tl.zeros((NA,),tl.float32)
+        for block in range(tl.cdiv(NQ,BM)):
+            q = block*BM+tl.arange(0,BM)
+            rows = q*V+v
+            score = _polar_synthesize_rows(C,E,F,P,n,rows,q<NQ,NQ,V,H,NA,
+                         1.,False,BM,128,NQ*V*H,H,1,0,True,NQ,1)
+            tl.store(L+((n*NQ*V+rows[:,None])*NA+a[None,:]),score,q[:,None]<NQ)
+            new = tl.maximum(mx,tl.max(score,0))
+            sm = sm*tl.exp(mx-new)+tl.sum(tl.exp(score-new[None,:]),0)
             mx = new
+        tl.store(Z+(n*V+v)*NA+a,mx+tl.log(sm))
+
+    @triton.jit
+    def _quadrant_shifts(C, E, F, P, L, Z, Selected, V: tl.constexpr,
+                         NQ: tl.constexpr, SH: tl.constexpr, KEEP: tl.constexpr,
+                         BM: tl.constexpr, VIEW_FIRST: tl.constexpr = False, RA=None, RB=None,
+                         SHIFT_CONTIGUOUS: tl.constexpr = False):
+        # C already has layout [64, B*Q, V]. A full pass computes the shift
+        # marginal for every angle. Replay exactly the same FP32 contractions
+        # for the selected orientations, retaining just their Q conditional logits.
+        # For the dense pass adjacent views read neighboring complex values.
+        # Schedule them together so the same cache line serves multiple groups.
+        if VIEW_FIRST:
+            j, n = tl.program_id(0), tl.program_id(1)
         else:
-            value = tl.max(tl.where(a[None, :] == index % 256, scores, -float('inf')), 1)
-            tl.store(L + (n*KEEP + j)*NQ + q, value, q < NQ)
-    if Selected is None:
-        tl.store(Z + (n*V + v)*256 + a, mx + tl.log(sm))
+            n, j = tl.program_id(0), tl.program_id(1)
+        a = tl.arange(0, 256)
+        if Selected is None:
+            v = j
+            mx = tl.full((256,), -float('inf'), tl.float32)
+            sm = tl.zeros((256,), tl.float32)
+        else:
+            index = tl.load(Selected + n*KEEP + j).to(tl.int32)
+            v = index // 256
+        for block in range(tl.cdiv(NQ, BM)):
+            q = block*BM + tl.arange(0, BM)
+            # Never load an out-of-range shift, including for the final particle.
+            rows = tl.where(q < NQ, q, 0)*V + v
+            scores = _synthesize(C, E, F, P, n, rows, 0, NQ, V, NQ*V, SH,
+                                 1., True, NQ, 1, False, True, RA, RB, SHIFT_CONTIGUOUS)
+            if Selected is None:
+                scores = tl.where(q[:, None] < NQ, scores, -float('inf'))
+                if L is not None:
+                    if n < 2:
+                        tl.store(L + (n*NQ*V + rows[:, None])*256 + a[None, :], scores,
+                                 q[:, None] < NQ)
+                new = tl.maximum(mx, tl.max(scores, 0))
+                sm = sm*tl.exp(mx-new) + tl.sum(tl.exp(scores-new[None, :]), 0)
+                mx = new
+            else:
+                value = tl.max(tl.where(a[None, :] == index % 256, scores, -float('inf')), 1)
+                tl.store(L + (n*KEEP + j)*NQ + q, value, q < NQ)
+        if Selected is None:
+            tl.store(Z + (n*V + v)*256 + a, mx + tl.log(sm))
 
 
 def parse_fit_args(parser):
@@ -122,6 +124,8 @@ def operator_options(args, nq=Q):
 def marginal_draw(model, raw, ct, shifts, logp, noise, rng, check=False, *, stats=None,
                   factorized=None, view_first=True, coeff_storage=None):
     """Marginalize shifts before drawing orientations. Keep the RNG and tile order."""
+    if triton is None and raw.is_cuda:
+        raise RuntimeError("The ROCm polar marginal requires Triton")
     b = len(raw)
     nq = shifts.shape[1]
     if shifts.shape != (b, nq, 2) or logp.shape != (b, nq) or nq not in (1, 9, Q):

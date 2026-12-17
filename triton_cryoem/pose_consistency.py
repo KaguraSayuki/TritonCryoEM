@@ -117,6 +117,8 @@ def pose_moments(scorer, prepared, rows, shifts):
         f = _angle_logits(scorer, obs, energy, hi-lo)
         angular[:, lo:hi] = f.softmax(-1) @ basis
         del f
+    if angular.device.type == "mps":
+        return _gauge_moments(angular.cpu(), rows.cpu(), shifts.cpu())
     return _gauge_moments(angular, rows, shifts)
 
 

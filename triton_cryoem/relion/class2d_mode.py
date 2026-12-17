@@ -11,6 +11,8 @@ import time
 import numpy as np
 import torch
 
+from .._refinement_common import fp64_device
+
 from ..ab_initio import evaluate_ctf
 from ..class2d import (
     PolarClass2D,
@@ -205,17 +207,18 @@ def run_class2d_subset(
         if bool(band.any()):
             coord = cart_coords[band.flatten()]
             coarse_extent = min(12.0, float(d // 4))
-            cnn = ShiftProposalCNN().to(device=device, dtype=obs.real.dtype).eval()
+            wide_device = fp64_device(device)
+            cnn = ShiftProposalCNN().to(device=wide_device, dtype=obs.real.dtype).eval()
             c_info, c_meta = translation_proposals(
-                obs[:, band],
-                evaluate_ctf(ct, coord, d).to(obs.real.dtype),
-                coord,
-                noise,
+                obs[:, band].to(wide_device),
+                evaluate_ctf(ct, coord, d).to(obs.real.dtype).to(wide_device),
+                coord.to(wide_device),
+                noise.to(wide_device),
                 box_size=d,
                 pixel_size=float(pixel_size),
                 diameter_angstrom=diam,
                 sigma_px=float(shift_sigma),
-                grid=_shifts_grid(coarse_step, coarse_extent, device),
+                grid=_shifts_grid(coarse_step, coarse_extent, wide_device),
                 score_shell=min(5, int(coarse_fit_r)),
                 cnn=cnn,
             )
@@ -329,7 +332,7 @@ def run_class2d_subset(
             cls_s, alpha_s, _ = model.decode_poses(summary, shifts)
             if update is not None and e < gauge_epochs:
                 moments_list.append(pose_moments(model.scorer, prep, rows, shifts))
-                poses_list.append(torch.stack((cls_s, alpha_s, summary.normalized_weights.float()), dim=-1))
+                poses_list.append(torch.stack((cls_s, alpha_s, summary.normalized_weights.float().to(device)), dim=-1))
             del prep
 
             w_shift = rows.logsumexp(2).softmax(1)
@@ -353,13 +356,13 @@ def run_class2d_subset(
             if moments_list and n >= 32:
                 delta, diag = gauge_center_shift(
                     torch.cat(moments_list),
-                    pcls[order],
-                    edge[order],
+                    pcls[order].to(fp64_device(device)),
+                    edge[order].to(fp64_device(device)),
                     sigma=float(shift_sigma),
                     max_shift_px=1.0,
                     deadband_px=0.4,
                 )
-                delta = delta.to(blended.real)
+                delta = delta.to(blended.real.dtype).to(device)
                 blended = _translate_classes(blended, delta)
                 centered_classes = int(diag["applied"].sum().item())
                 centers[order] = transport_class_centers(mu[order], delta, torch.cat(poses_list), grid.n_phi)

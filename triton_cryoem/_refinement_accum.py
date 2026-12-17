@@ -1,16 +1,17 @@
 """In-VRAM compensated FP64/TwoSum M-step accumulators, BCC SO(3) local cones, and shift stencils."""
 from __future__ import annotations
 
-import itertools
 import math
 from typing import Literal
 
-import numpy as np
 import torch
 import triton
 import triton.language as tl
 
 from ._kernels_impl import _real_view
+from ._refinement_common import (
+    rodrigues_exp_so3, build_bcc_so3_cone_grid, build_shift_stencil, build_octahedral_group,
+)
 
 
 @triton.jit
@@ -110,110 +111,4 @@ class InVRAMAccumulator:
 
 # =============================================================================
 # 2. BCC Tangent-Space SO(3) Cone Grid & 24-Fold Octahedral O Symmetry Group
-# =============================================================================
-def rodrigues_exp_so3(omega: np.ndarray) -> np.ndarray:
-    """Exact exponential map `so(3) -> SO(3)` for `[M, 3]` axis-angle vectors (radians)."""
-    omega = np.asarray(omega, dtype=np.float64)
-    theta = np.linalg.norm(omega, axis=-1, keepdims=True)  # [M, 1]
-    small = theta < 1e-8
-    safe_t = np.where(small, 1.0, theta)
-    k = np.where(small, 0.0, omega / safe_t)
-    kx, ky, kz = k[:, 0], k[:, 1], k[:, 2]
-    K = np.zeros((omega.shape[0], 3, 3), dtype=np.float64)
-    K[:, 0, 1], K[:, 0, 2] = -kz, ky
-    K[:, 1, 0], K[:, 1, 2] = kz, -kx
-    K[:, 2, 0], K[:, 2, 1] = -ky, kx
-    K2 = K @ K
-    th = theta[:, 0]
-    s = np.where(small[:, 0], th - (th ** 3) / 6.0, np.sin(th))
-    c1 = np.where(small[:, 0], 0.5 * (th ** 2) - (th ** 4) / 24.0, 1.0 - np.cos(th))
-    I = np.broadcast_to(np.eye(3, dtype=np.float64), K.shape)
-    R = I + s[:, None, None] * K + c1[:, None, None] * K2
-    return R.astype(np.float32)
-
-
-def build_bcc_so3_cone_grid(
-    step_deg: float,
-    cone_radius_deg: float,
-    device: torch.device | str = "cpu",
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Construct BCC tangent-space local `SO(3)` grid & log Haar quadrature weights (SPEC §2.11)."""
-    if cone_radius_deg <= 0.0 or step_deg <= 0.0:
-        q = torch.eye(3, dtype=torch.float32, device=device).unsqueeze(0)
-        lw = torch.zeros((1,), dtype=torch.float32, device=device)
-        return q, lw
-
-    delta = math.radians(step_deg)
-    r_cone = math.radians(cone_radius_deg)
-    a = 2.0 * delta / math.sqrt(3.0)
-    rho_cov = math.sqrt(5.0 / 12.0) * delta
-    r_keep = min(math.pi, r_cone + rho_cov)
-    n_max = int(math.ceil(r_keep / a)) + 1
-
-    grid_rng = np.arange(-n_max, n_max + 1, dtype=np.float64)
-    gx, gy, gz = np.meshgrid(grid_rng, grid_rng, grid_rng, indexing="ij")
-    simple = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=-1) * a
-    body = (np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=-1) + 0.5) * a
-    pts = np.concatenate([simple, body], axis=0)
-
-    norms = np.linalg.norm(pts, axis=-1)
-    keep = norms <= r_keep + 1e-12
-    pts = pts[keep]
-    norms = norms[keep]
-
-    # Put identity (0, 0, 0) first for clean monitoring
-    order = np.argsort(norms)
-    pts = pts[order]
-    norms = norms[order]
-
-    Q = rodrigues_exp_so3(pts)
-    half_th = 0.5 * norms
-    sinc_half = np.where(half_th < 1e-8, 1.0 - (half_th ** 2) / 6.0, np.sin(half_th) / np.maximum(half_th, 1e-30))
-    haar_w = np.maximum(sinc_half ** 2, 1e-12)
-    haar_w = haar_w / np.sum(haar_w)
-    log_w = np.log(haar_w).astype(np.float32)
-
-    return (
-        torch.from_numpy(Q).to(device=device, dtype=torch.float32).contiguous(),
-        torch.from_numpy(log_w).to(device=device, dtype=torch.float32).contiguous(),
-    )
-
-
-def build_shift_stencil(
-    half_width: int,
-    step_px: float,
-    device: torch.device | str = "cpu",
-) -> torch.Tensor:
-    """Build `[M_shift, 2]` Cartesian `(delta_row, delta_col)` stencil with `(0, 0)` at index 0."""
-    if half_width <= 0 or step_px <= 0.0:
-        return torch.zeros((1, 2), dtype=torch.float32, device=device)
-    offs = [0.0] + [k * step_px for k in range(1, half_width + 1)] + [-k * step_px for k in range(1, half_width + 1)]
-    # Sort by Euclidean distance so index 0 is (0.0, 0.0)
-    pairs = [(dr, dc) for dr in offs for dc in offs]
-    pairs.sort(key=lambda p: (p[0] * p[0] + p[1] * p[1], p[0], p[1]))
-    return torch.tensor(pairs, dtype=torch.float32, device=device).contiguous()
-
-
-def build_octahedral_group(device: torch.device | str = "cpu") -> torch.Tensor:
-    """Return all 24 exact proper rotation matrices (`det = +1`) of the Octahedral group `O`."""
-    mats = []
-    for perm in itertools.permutations((0, 1, 2)):
-        # Parity of permutation
-        inv = sum(1 for i in range(3) for j in range(i + 1, 3) if perm[i] > perm[j])
-        p_sign = -1 if (inv % 2 == 1) else 1
-        for sx, sy, sz in itertools.product((1, -1), repeat=3):
-            if p_sign * sx * sy * sz == 1:
-                M = np.zeros((3, 3), dtype=np.float32)
-                M[0, perm[0]] = float(sx)
-                M[1, perm[1]] = float(sy)
-                M[2, perm[2]] = float(sz)
-                mats.append(M)
-    # Put Identity first
-    mats.sort(key=lambda m: -float(np.trace(m)))
-    assert len(mats) == 24
-    return torch.from_numpy(np.stack(mats, axis=0)).to(device=device, dtype=torch.float32).contiguous()
-
-
-# =============================================================================
-# 3. Particle-Major Fused Local-Cone `(SO(3) x R^2)` E-Step Kernel (SPEC §1.2-1.5)
 # =============================================================================

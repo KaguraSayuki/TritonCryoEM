@@ -15,6 +15,7 @@ except ImportError:
     triton = None
 
 from .distributed import PoseShardSummary
+from ._refinement_common import fp64_device
 from ._polar_grid import GumbelPoseSummary, _philox_gumbel, gumbel_ht_weights
 
 
@@ -491,9 +492,10 @@ def _cartesian_polar_products(c,w,fold_energy):
             c,w,cross,energy,r,a//2,size,*c.stride(),*w.stride(),256,num_warps=4)
         return cross,energy
     cross = w*c.conj()
-    power = c.to(torch.complex128 if c.is_complex() else torch.float64).abs().square()
-    e0,e1 = (w*power).chunk(2,-1)
-    return cross,(e0+e1).to(cross.real.dtype)
+    wide = fp64_device(c.device)
+    power = c.to(wide).to(torch.complex128 if c.is_complex() else torch.float64).abs().square()
+    e0,e1 = (w.to(wide)*power).chunk(2,-1)
+    return cross,(e0+e1).to(cross.real.dtype).to(cross.device)
 
 
 def _weighted_polar_inputs_gpu(y,c,w):
@@ -785,6 +787,11 @@ def _half_mm(a, b):
         _polar_half_mm_kernel[(_triton_mod.cdiv(m, 32), _triton_mod.cdiv(n, 64), len(aa))](
             aa, bb, out, m, n, k, 32, 64, 32, num_warps=4)
         return out.reshape(*shape, m, n)
+    # Accelerate uses a different reduction for one or a few rows. Keep
+    # small particle batches on the same FP32 path as their larger peers.
+    if (sys.platform == "darwin" and a.device.type == "cpu" and a.ndim == b.ndim == 2
+            and 0 < len(a) < 16):
+        return (F.pad(a.float(), (0, 0, 0, 16-len(a))) @ b.float())[:len(a)]
     # Never return a half-output GEMM: it can overflow before de-scaling.
     return a.float() @ b.float()
 

@@ -49,8 +49,8 @@ def reuse_statistics(prepared, summary, normal):
     if (summary.top_indices.ndim != 2 or summary.top_indices.shape != summary.ht_weights.shape
             or len(summary.top_indices) != prepared.particles):
         raise ValueError("Expected matching per-particle pose indices and HT weights")
-    pose = summary.top_indices.reshape(-1)
-    prob = summary.ht_weights.reshape(-1).to(g.radii.dtype)
+    pose = summary.top_indices.reshape(-1).to(g.radii.device)
+    prob = summary.ht_weights.reshape(-1).to(g.radii.dtype).to(g.radii.device)
     if not ((pose >= 0) & (pose < prepared.shifts*c*a) & (prob >= 0) & prob.isfinite()).all():
         raise ValueError("Invalid pose or HT weight")
     particle = torch.arange(prepared.particles, device=pose.device).repeat_interleave(summary.top_indices.shape[1])

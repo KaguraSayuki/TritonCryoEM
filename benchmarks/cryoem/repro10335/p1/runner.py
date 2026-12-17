@@ -18,7 +18,6 @@ import torch
 from benchmarks.cryoem import empiar10335_fused_refine as ref
 from benchmarks.cryoem.jitter4 import conditional as cond
 from benchmarks.cryoem.jitter4.conditional import D, K, Q
-from triton_cryoem import _mstep as ms
 from triton_cryoem.ab_initio import _gradient, evaluate_ctf, fourier_coordinates, project_fourier
 from triton_cryoem.bayesian import regularized_gradient_step, strict_lowpass
 from triton_cryoem.blind_diagnostics import morphology, convergence_gate
@@ -84,6 +83,8 @@ def preview(out, volume, t):
 @contextmanager
 def _count_dispatch():
     """Count the actual kernel launches and restore all hooks when the driver exits."""
+    from triton_cryoem import _mstep as ms
+
     dispatch = Counter()
     coeff, gradient = cond._quadrant_coefficients, ms.ht_gradient
     kernels = {name: getattr(ms, name) for name in ("_ht_tables", "_ht_axes", "_ht_combine")}

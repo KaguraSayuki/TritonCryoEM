@@ -358,6 +358,7 @@ export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion
 | Linux / Windows | RTX 5090 | `2.10.0+cu128` / `2.12.0+cu132` | 算子矩阵（`cu128` / `cu132` 两列） |
 | Linux | Instinct MI50（`gfx906`；驱动上报名称为 Radeon Pro VII） | `2.9.1+rocm6.3` | 算子矩阵 |
 | 未单独记录 | Radeon 780M（`gfx1103`） | `2.14.0+rocm10.1.0`，Triton 3.8.0 | 算子矩阵 |
+| macOS 27.4 | Apple M2 Pro | `2.15.0` | [Metal 算子、RELION 和第一阶段重构](docs/APPLE_SILICON.md) |
 
 三份教程在 Linux 上的全程耗时尚未单独测量。
 

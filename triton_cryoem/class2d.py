@@ -11,6 +11,8 @@ import math
 
 import torch
 
+from ._refinement_common import fp64_device
+
 from .polar_ring_fft import triton
 
 if triton is not None:
@@ -251,7 +253,7 @@ class PolarClass2D:
 
     def decode_poses(self, summary, shifts):
         """Decode shared or per-particle shifts; return class, angle, shifts."""
-        ids = summary.top_indices
+        ids = summary.top_indices.to(self.scorer.grid.coords.device)
         classes, angles = len(self.scorer.base_rotations), self.scorer.grid.n_phi
         q = ids//(classes*angles)
         ss = torch.as_tensor(shifts, device=ids.device, dtype=self.scorer.grid.coords.dtype)
@@ -318,11 +320,11 @@ class PolarClass2DNormal:
         h = self.grid.n_phi//2
         self._half_basis = None
         if h <= 256:
-            k = torch.fft.ifft(self.keep.double()).real
+            k = torch.fft.ifft(self.keep.to(fp64_device(self.keep.device)).double()).real
             i = torch.arange(h, device=k.device)
             delta = i[:, None]-i[None, :]
             a, b = k[delta], k[delta+h]
-            self._half_basis = torch.stack((a+b, a-b)).to(self.energy.dtype)
+            self._half_basis = torch.stack((a+b, a-b)).to(self.energy.dtype).to(self.energy.device)
         self._csr = None
         if self.energy.is_cuda and triton is not None:
             # Fold signed Cartesian indices to rFFT. Interior columns occur

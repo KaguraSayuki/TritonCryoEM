@@ -83,8 +83,10 @@ class AbInitioConfig:
         if self.devices is not None:
             if not self.devices or isinstance(self.devices, str):
                 raise ValueError("devices must be a nonempty sequence of device names")
-            if any(torch.device(d).type not in ("cpu", "cuda") for d in self.devices):
-                raise ValueError("devices supports CPU and CUDA/ROCm devices")
+            if any(torch.device(d).type not in ("cpu", "cuda", "mps") for d in self.devices):
+                raise ValueError("devices supports CPU, MPS and CUDA/ROCm devices")
+            if any(torch.device(d).type == "mps" for d in self.devices) and (len(self.devices) != 1 or torch.device(self.devices[0]).index not in (None,0)):
+                raise ValueError("MPS requires a single Apple GPU")
         for name in ("box_size", "iterations", "batch_size", "n_global_rotations",
                      "top_b", "global_search_interval", "rotation_chunk_size"):
             value = getattr(self, name)
@@ -94,8 +96,8 @@ class AbInitioConfig:
             raise ValueError("box_size must be even and at least 8")
         if self.top_b > self.n_global_rotations:
             raise ValueError("top_b must not exceed n_global_rotations")
-        if self.backend not in ("auto", "torch", "triton"):
-            raise ValueError("backend must be auto, torch, or triton")
+        if self.backend not in ("auto", "torch", "triton", "metal"):
+            raise ValueError("backend must be auto, torch, triton, or metal")
         if self.coarse_search_method not in ("auto", "exhaustive", "bounded", "fp16_gemm", "polar_fft", "cached_v2", "wmma_v2"):
             raise ValueError("invalid coarse_search_method")
         for name in ("learning_rate", "noise_std", "preconditioner_floor", "initial_radius"):
@@ -174,6 +176,10 @@ def super_fibonacci_so3(n: int, *, device="cpu", dtype=torch.float32, symmetry="
         raise ValueError("n must be a positive integer")
     if dtype not in (torch.float32, torch.float64):
         raise ValueError("dtype must be float32 or float64")
+    if torch.device(device).type == "mps":
+        if dtype == torch.float64:
+            raise ValueError("MPS does not support FP64 rotations")
+        return super_fibonacci_so3(n, dtype=dtype, symmetry=symmetry).to(device)
     s = torch.arange(n, dtype=torch.float64, device=device) + 0.5
     r, t = (s/n).sqrt(), (1-s/n).sqrt()
     alpha, beta = 2*math.pi*s/math.sqrt(2), 2*math.pi*s/1.5337511687552042881
@@ -189,6 +195,8 @@ def super_fibonacci_so3(n: int, *, device="cpu", dtype=torch.float32, symmetry="
 
 def _validate_coords(coords, box_size):
     c = torch.as_tensor(coords)
+    if c.device.type == "mps":
+        return _validate_coords(c.cpu(),box_size).to(c.device)
     if c.ndim != 2 or c.shape[1] != 2 or not len(c):
         raise ValueError("coords must have nonempty shape [K,2]")
     if not bool(torch.isfinite(c).all()) or not bool((c == c.round()).all()):
@@ -263,6 +271,9 @@ def project_fourier(volume_fourier, rotations, coords):
 
 
 def _phase(coords, shifts, d0):
+    if shifts.device.type == "mps":
+        from .metal.refine import compact_grid, phase_table
+        return torch.view_as_complex(phase_table(compact_grid(*coords.T),shifts,d0))
     phase = (2*math.pi/d0)*(shifts[:,0:1].double()*coords[None,:,1].double()+shifts[:,1:2].double()*coords[None,:,0].double())
     return torch.polar(torch.ones_like(phase),phase).to(torch.complex64)
 
@@ -420,6 +431,10 @@ def align_rotations_o3(estimated, reference, *, symmetry="C1", max_iterations=30
     multi-start Procrustes and is not globally certified. Never used in training.
     """
     e = torch.as_tensor(estimated)
+    if e.device.type == "mps":
+        # Procrustes is an FP64 evaluation metric, outside the training loop.
+        return align_rotations_o3(e.cpu(), torch.as_tensor(reference).cpu(),
+                                  symmetry=symmetry, max_iterations=max_iterations)
     r = torch.as_tensor(reference,device=e.device)
     if e.shape != r.shape or e.ndim != 3 or e.shape[1:] != (3,3) or not len(e):
         raise ValueError("estimated/reference require matching nonempty [N,3,3]")

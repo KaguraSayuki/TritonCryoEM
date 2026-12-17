@@ -43,6 +43,9 @@ def build_zip(out_path: pathlib.Path | None = None) -> pathlib.Path:
         # The legacy root module is a shim; its implementation lives in-package.
         for src in sorted((repo_root / "triton_cryoem").glob("*.py")):
             zf.write(src, arcname=f"TritonCryoEM_Friend_Bench/triton_cryoem/{src.name}")
+        for src in sorted((repo_root / "triton_cryoem" / "metal").glob("*")):
+            if src.suffix in (".py", ".metal"):
+                zf.write(src, arcname=f"TritonCryoEM_Friend_Bench/triton_cryoem/metal/{src.name}")
         for fn in kit_files:
             src = kit_dir / fn
             assert src.exists(), f"Missing kit file: {src}"

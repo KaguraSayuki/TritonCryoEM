@@ -28,8 +28,9 @@ classifiers = [
 dependencies = [
   "numpy>=1.24",
   "scipy>=1.10",
-  "torch>=2.2",
-  "triton>=3.0",
+  "torch>=2.2; sys_platform != 'darwin'",
+  "torch>=2.15; sys_platform == 'darwin'",
+  "triton>=3.0; sys_platform != 'darwin'",
   "mrcfile>=1.5",
 ]
 
@@ -44,7 +45,8 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["triton_cryoem", "triton_cryoem.relion", "triton_cryoem.legacy"]
+packages = ["triton_cryoem", "triton_cryoem.relion", "triton_cryoem.legacy", "triton_cryoem.metal"]
+package-data = {"triton_cryoem.metal" = ["*.metal"]}
 py-modules = ["triton_cryoem_kernels"]
 
 [tool.pytest.ini_options]

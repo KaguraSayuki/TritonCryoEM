@@ -735,8 +735,11 @@ def test_unknown_map_c2_smoke_enforces_constraint_and_reduces_search_bank(monkey
                                atol=2e-6, rtol=2e-6)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or HIP")
-def test_unknown_map_chiral_phantom_reaches_five_degree_and_high_correlation_targets():
+@pytest.mark.parametrize("device,backend", [
+    pytest.param("cuda","triton",marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or HIP")),
+    pytest.param("mps","metal",marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Apple GPU required")),
+])
+def test_unknown_map_chiral_phantom_reaches_five_degree_and_high_correlation_targets(device,backend):
     """One fixed-seed noiseless recovery case, not a universal convergence claim."""
     d = 16
     truth = _phantom(d)
@@ -745,7 +748,7 @@ def test_unknown_map_chiral_phantom_reaches_five_degree_and_high_correlation_tar
     images = _full_fft_project_reference(truth, true_rotations, coords.double()).cfloat()
     config = a.AbInitioConfig(
         box_size=d, iterations=100, batch_size=16, n_global_rotations=2048, top_b=4,
-        seed=20261213, device="cuda", backend="triton", initial_radius=2, final_radius=5,
+        seed=20261213, device=device, backend=backend, initial_radius=2, final_radius=5,
         learning_rate=.2, momentum=.9, noise_std=.01, preconditioner_floor=.01,
         # Retain the predeclared experiment's nearly constant finite-run step;
         # asymptotic decay alone does not certify recovery of the correct basin.
@@ -768,6 +771,7 @@ def test_unknown_map_chiral_phantom_reaches_five_degree_and_high_correlation_tar
     correlation = float(torch.corrcoef(torch.stack((aligned.flatten(), truth.flatten())))[0, 1])
     assert not result.diagnostics["reference_used"]
     assert not result.diagnostics["input_poses_used"]
+    print(f"{backend} blind recovery: median {median:.4f} degrees, correlation {correlation:.5f}")
     assert median < 5.0, f"unknown-map O(3)-aligned median error {median:.4f} degrees"
     assert correlation > .90, f"unknown-map aligned full-cube Pearson correlation {correlation:.5f}"
 
@@ -913,13 +917,16 @@ def test_fixed_pose_refit_batch_partition_and_streaming_preserve_result():
     assert read_indices[4:] == list(range(len(images))) * 4
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or HIP")
-def test_gpu_projector_matches_independent_cpu_reference():
+@pytest.mark.parametrize("device", [
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/HIP required")),
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Apple GPU required")),
+])
+def test_gpu_projector_matches_independent_cpu_reference(device):
     real = _phantom()
     rotations = _haar(9).float()
     coords = a.fourier_coordinates(16, radius=5)
     expected = _full_fft_project_reference(real, rotations.double(), coords.double())
-    actual = a.project_fourier(_fourier(real).cfloat().cuda(), rotations.cuda(), coords.cuda())
+    actual = a.project_fourier(_fourier(real).cfloat().to(device), rotations.to(device), coords.to(device))
     torch.testing.assert_close(actual.cpu().to(torch.complex128), expected, atol=3e-5, rtol=5e-6)
 
 

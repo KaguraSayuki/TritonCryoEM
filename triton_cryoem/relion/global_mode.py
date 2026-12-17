@@ -10,6 +10,8 @@ import time
 import numpy as np
 import torch
 
+from .._refinement_common import fp64_device
+
 from ..ab_initio import evaluate_ctf
 from ..bayesian import strict_lowpass
 from ..class2d import box_outer_window
@@ -40,7 +42,7 @@ def _decode_polar_3d(summary, scorer: PolarRingScorer, shifts: torch.Tensor):
     device = shifts.device
     v = len(scorer.base_rotations)
     a = scorer.grid.n_phi
-    ids = summary.top_indices
+    ids = summary.top_indices.to(device)
     qi = ids // (v * a)
     vi = (ids // a) % v
     ai = ids % a
@@ -74,7 +76,11 @@ def _global_mstep_general(
 ) -> None:
     """Device-agnostic FP64 global soft-posterior trilinear scatter (CPU & general symmetry)."""
     d = int(images.shape[1])
-    device = images.device
+    device = num.device
+    if images.device != device:
+        images, ct, rotations, shifts, posterior, precision_flat = (
+            x.to(device) for x in (images, ct, rotations, shifts, posterior, precision_flat)
+        )
     r_int = min(int(math.ceil(float(radius))), d // 2 - 1)
     flat, kx, ky = compact_disk(d, r_int, device)
     coords = torch.stack((kx, ky), dim=-1).long()
@@ -165,7 +171,8 @@ def run_global_half_rounds(
     device = obs_halves[0].device
     d = int(obs_halves[0].shape[1])
     fov = float(d) * float(pixel_size)
-    group_f64 = torch.as_tensor(symmetry, dtype=torch.float64, device=device)
+    wide = fp64_device(device)
+    group_f64 = torch.as_tensor(symmetry, dtype=torch.float64, device=wide)
     cubic_collapse = len(group_f64) > 1 and is_exact_cubic_lattice_group(group_f64)
     active_group = group_f64[:1].to(torch.float32) if cubic_collapse else group_f64.to(torch.float32)
     mat_dtype = torch.float16 if device.type == "cuda" else torch.float32
@@ -239,8 +246,8 @@ def run_global_half_rounds(
 
                 acc = InVRAMAccumulator(d, device=device, mode="fp64")
             else:
-                num = torch.zeros((d, d, d // 2 + 1), dtype=torch.complex128, device=device)
-                den = torch.zeros((d, d, d // 2 + 1), dtype=torch.float64, device=device)
+                num = torch.zeros((d, d, d // 2 + 1), dtype=torch.complex128, device=wide)
+                den = torch.zeros((d, d, d // 2 + 1), dtype=torch.float64, device=wide)
 
             n_views_eff = len(scorer.base_rotations)
             v_chunk = min(n_views_eff, polar_view_chunk(n_views_eff))
@@ -309,7 +316,7 @@ def run_global_half_rounds(
                         len(group_f64),
                         cubic_collapse,
                     )
-                capture[sl] = summary.captured_mass
+                capture[sl] = summary.captured_mass.float().to(device)
                 r_h[sl] = rr[:, 0]
                 s_h[sl] = ss[:, 0]
 
@@ -319,7 +326,7 @@ def run_global_half_rounds(
                 num_f64, den_f64 = num, den
             if cubic_collapse:
                 num_f64, den_f64 = symmetrize_halfspace_cubic_exact(num_f64, den_f64, group_f64, average=True)
-            v_new = _wiener_from_tau(num_f64, den_f64, tau, n_h, r_c)
+            v_new = _wiener_from_tau(num_f64, den_f64, tau.to(wide), n_h, r_c).to(device)
             if not all(bool(torch.isfinite(x).all()) for x in (v_new, r_h, s_h)):
                 raise ValueError("Nonfinite global Polar-Ring assignment")
             next_vols.append(v_new)
@@ -427,7 +434,8 @@ def run_global_job(args, unknown, device, output, abort, devices=None):
             centers_halves = [torch.zeros((len(rids), 2), device=device, dtype=torch.float32) for rids in row_halves]
         else:
             # Build each half's independent initial volume from input poses on the working box.
-            group_f64 = torch.as_tensor(symmetry, dtype=torch.float64, device=device)
+            wide = fp64_device(device)
+            group_f64 = torch.as_tensor(symmetry, dtype=torch.float64, device=wide)
             cubic = len(group_f64) > 1 and is_exact_cubic_lattice_group(group_f64)
             act_grp = group_f64[:1].to(torch.float32) if cubic else group_f64.to(torch.float32)
             seed_vols = []
@@ -438,8 +446,8 @@ def run_global_job(args, unknown, device, output, abort, devices=None):
                 )
                 r_work = torch.from_numpy(particles.R[rids]).to(device=device, dtype=torch.float32)
                 centers_halves.append(s_work)
-                num = torch.zeros((work_box, work_box, work_box // 2 + 1), dtype=torch.complex128, device=device)
-                den = torch.zeros((work_box, work_box, work_box // 2 + 1), dtype=torch.float64, device=device)
+                num = torch.zeros((work_box, work_box, work_box // 2 + 1), dtype=torch.complex128, device=wide)
+                den = torch.zeros((work_box, work_box, work_box // 2 + 1), dtype=torch.float64, device=wide)
                 prec_flat = torch.ones(work_box * (work_box // 2 + 1), device=device, dtype=torch.float32)
                 _global_mstep_general(
                     num,

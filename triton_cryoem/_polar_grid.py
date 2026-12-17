@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+
+from ._refinement_common import fp64_device
 import torch.nn.functional as F
 
 try:
@@ -186,7 +188,10 @@ def _resample_shifted_particles(spectra, shifts, grid, oversample=2, interpolati
     if grid.radius >= spectra.shape[1]/2:
         raise ValueError("ring radius must be below particle Nyquist")
     _validate_half(spectra,2,oversample)
-    shifts = torch.as_tensor(shifts,device=spectra.device,dtype=torch.float64)
+    wide = fp64_device(spectra.device)
+    if isinstance(shifts, torch.Tensor) and shifts.device.type == "mps":
+        shifts = shifts.cpu()
+    shifts = torch.as_tensor(shifts, device=wide, dtype=torch.float64)
     if (shifts.ndim not in (2,3) or shifts.shape[-1] != 2
             or not shifts.shape[-2] or not bool(torch.isfinite(shifts).all())):
         raise ValueError("shifts must be finite nonempty [Q,2] or [N,Q,2]")
@@ -198,18 +203,19 @@ def _resample_shifted_particles(spectra, shifts, grid, oversample=2, interpolati
     batch = _shift_fft_batch(d,oversample)
     points = grid.coords*oversample
     scale = 2*math.pi*d/grid.box_size
-    rows = torch.fft.fftfreq(d,device=spectra.device,dtype=torch.float64)*scale
-    cols = torch.fft.rfftfreq(d,device=spectra.device,dtype=torch.float64)*scale
+    rows = torch.fft.fftfreq(d,device=wide,dtype=torch.float64)*scale
+    cols = torch.fft.rfftfreq(d,device=wide,dtype=torch.float64)*scale
     for lo in range(0,n*q,batch):
         hi = min(lo+batch,n*q)
-        indices = torch.arange(lo,hi,device=spectra.device)
+        indices = torch.arange(lo,hi,device=wide)
         ni, qi = indices//q, indices%q
         s = shifts[qi] if shifts.ndim == 2 else shifts[ni,qi]
         row_arg = s[:,0,None]*rows
         col_arg = s[:,1,None]*cols
         row_phase = torch.polar(torch.ones_like(row_arg),row_arg).to(spectra.dtype)
         col_phase = torch.polar(torch.ones_like(col_arg),col_arg).to(spectra.dtype)
-        shifted = spectra[ni]*row_phase[:,:,None]*col_phase[:,None,:]
+        shifted = (spectra[ni.to(spectra.device)] * row_phase.to(spectra.device)[:, :, None]
+                   * col_phase.to(spectra.device)[:, None, :])
         fine = _pad_half(shifted,2,oversample)
         result[lo:hi] = _gather_half(fine,points,2,interpolation)
     return result.reshape(n,q,grid.n_rings,grid.n_phi)
