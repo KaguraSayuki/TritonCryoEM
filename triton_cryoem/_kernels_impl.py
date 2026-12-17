@@ -89,11 +89,14 @@ _target_cache = {}
 def _target_key(device):
     key = (device.type, device.index)
     if key not in _target_cache:
-        props = torch.cuda.get_device_properties(device)
-        if torch.version.hip is not None:
-            arch = "hip:" + str(props.gcnArchName)
+        if device.type == "xpu":
+            arch = "xpu:" + torch.xpu.get_device_name(device)
         else:
-            arch = f"cuda:sm_{props.major}{props.minor}"
+            props = torch.cuda.get_device_properties(device)
+            if torch.version.hip is not None:
+                arch = "hip:" + str(props.gcnArchName)
+            else:
+                arch = f"cuda:sm_{props.major}{props.minor}"
         _target_cache[key] = arch
     return _target_cache[key]
 
@@ -103,8 +106,9 @@ def _on_input_device(fn):
     @wraps(fn)
     def invoke(*args, **kwargs):
         first = args[0] if args else kwargs.get(first_name)
-        if isinstance(first, torch.Tensor) and first.device.type == "cuda":
-            with torch.cuda.device(first.device):
+        if isinstance(first, torch.Tensor) and first.device.type in ("cuda", "xpu"):
+            runtime = torch.xpu if first.device.type == "xpu" else torch.cuda
+            with runtime.device(first.device):
                 return fn(*args, **kwargs)
         return fn(*args, **kwargs)
     return invoke
@@ -128,8 +132,8 @@ def _radius(D, value):
 def _tensor(t, name, dtype, device=None):
     if not isinstance(t, torch.Tensor) or t.dtype != dtype:
         raise TypeError(f"{name} must be a {dtype} tensor")
-    if t.device.type != "cuda" or (device is not None and t.device != device):
-        raise ValueError(f"{name} must be on the same CUDA/HIP device")
+    if t.device.type not in ("cuda", "xpu") or (device is not None and t.device != device):
+        raise ValueError(f"{name} must be on the same CUDA/HIP/XPU device")
     if not t.is_contiguous() or t.is_conj() or t.is_neg():
         raise ValueError(f"{name} must be contiguous with resolved view bits")
 
@@ -163,7 +167,7 @@ def _check_values_once(t, kind, D):
     cached = _validation_cache.get(key)
     if cached is not None and cached[0]() is t and cached[1] == version:
         return
-    if torch.cuda.is_current_stream_capturing():
+    if t.device.type == "cuda" and torch.cuda.is_current_stream_capturing():
         raise ValueError("Warm up each parameter tensor/version before graph capture")
     valid = torch.isfinite(t).all()
     if kind == "weights":
@@ -308,6 +312,10 @@ def triton_project_v2(volume: torch.Tensor, rotations: torch.Tensor, *,
 def _estep_use_split_v2(N, M, K, device):
     """Give small score grids parallelism along K, using no partial buffer."""
     key = (device.type, device.index)
+    # The CUDA occupancy heuristic does not apply to XPU. Direct reduction
+    # won on all five measured B580 sizes at N=1024 and M=64.
+    if device.type == "xpu":
+        return False
     if key not in _estep_sms_v2:
         _estep_sms_v2[key] = torch.cuda.get_device_properties(device).multi_processor_count
     score_tiles = triton.cdiv(N, 16) * triton.cdiv(M, 32)
@@ -441,6 +449,8 @@ _SCATTER_BOXES = {
 
 
 def _mstep_calibration_path(device, N, D):
+    if device.type != "cuda":
+        return None
     props = torch.cuda.get_device_properties(device)
     if (props.name != "NVIDIA GeForce RTX 5090" or IS_HIP
             or N != 1024 or D not in (192, 256, 320)):
@@ -456,6 +466,10 @@ def _mstep_calibration_path(device, N, D):
 
 @lru_cache(maxsize=128)
 def _prefer_mstep_scatter(device, N, D):
+    if device.type == "xpu":
+        # Full-radius, linear, unweighted with CTF only (guards below).
+        return (N == 1024 and D in (64, 128, 192)
+                and _target_key(device) == "xpu:Intel(R) Arc(TM) B580 Graphics")
     name = torch.cuda.get_device_properties(device).name
     if D in _SCATTER_BOXES.get((name, N), ()):
         return True

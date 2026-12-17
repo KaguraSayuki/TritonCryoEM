@@ -438,13 +438,13 @@ def _gather_half_triton(spectrum, points, ndim, interpolation="cubic", chunk_siz
 
     Matches the Torch stencil-node Friedel convention, including corners
     crossing kx=0 or the Nyquist seam.  Leading spectrum batches share points.
-    Complex64/float32 on CUDA or ROCm uses one launch for all 16/64 cubic
+    Complex64/float32 on CUDA, ROCm or XPU uses one launch for all 16/64 cubic
     corners.  FP64 and CPU continue through the reference implementation.
     ``chunk_size`` is accepted for the common dispatch interface; the fused
     launch does not materialize intermediate stencil arrays and needs no
     point chunks.  FMA fusion is disabled to match the reference arithmetic.
     """
-    if (triton is None or spectrum.device.type != "cuda" or points.device != spectrum.device
+    if (triton is None or spectrum.device.type not in ("cuda", "xpu") or points.device != spectrum.device
             or spectrum.dtype != torch.complex64 or points.dtype != torch.float32
             or ndim not in (2, 3)):
         return None

@@ -352,6 +352,7 @@ On a fixed-pose 2,947-particle EMPIAR-10028 gridding comparison (`E = 0`), $1.5\
 | WSL2 | RX 9070 XT (`gfx1201`) | `2.13.0a0+rocm7.13.0a20260416` | Operator matrix |
 | Linux | Tesla T4 | `2.15.0+cu132` | Operator matrix |
 | Linux | RTX 4060 Ti | `2.8.0+cu128` | Operator matrix |
+| Linux | Intel Arc B580 | `2.16.0+xpu`, Triton XPU 3.9.1 | [Fourier operators and dispatch](docs/INTEL_XPU.md) |
 | Windows 11 | RTX 4080 | `2.8.0+cu128` | Operator matrix |
 | Windows 11 | RTX 4090 | `2.11.0+cu128` | Operator matrix |
 | Linux / Windows | RTX 5090 | `2.10.0+cu128` / `2.12.0+cu132` | Operator matrix (`cu128` / `cu132` columns) |

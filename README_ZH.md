@@ -352,6 +352,7 @@ export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion
 | WSL2 | RX 9070 XT（`gfx1201`） | `2.13.0a0+rocm7.13.0a20260416` | 算子矩阵 |
 | Linux | Tesla T4 | `2.15.0+cu132` | 算子矩阵 |
 | Linux | RTX 4060 Ti | `2.8.0+cu128` | 算子矩阵 |
+| Linux | Intel Arc B580 | `2.16.0+xpu`, Triton XPU 3.9.1 | [傅里叶算子与调度](docs/INTEL_XPU.md) |
 | Windows 11 | RTX 4080 | `2.8.0+cu128` | 算子矩阵 |
 | Windows 11 | RTX 4090 | `2.11.0+cu128` | 算子矩阵 |
 | Linux / Windows | RTX 5090 | `2.10.0+cu128` / `2.12.0+cu132` | 算子矩阵（`cu128` / `cu132` 两列） |

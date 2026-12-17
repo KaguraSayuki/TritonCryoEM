@@ -79,7 +79,7 @@ def _shifts_v2(shifts, count, D, device):
     cached = cache.get(key)
     if cached is not None and cached[0]() is shifts and cached[1] == version:
         return
-    if torch.cuda.is_current_stream_capturing():
+    if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
         raise ValueError("Warm up each parameter tensor/version before graph capture")
     if not bool(torch.isfinite(shifts).all().item()):
         raise ValueError("shifts must contain only finite values")

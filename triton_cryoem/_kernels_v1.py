@@ -29,6 +29,8 @@ def _target_key(device):
     mod = sys.modules.get("triton_cryoem._kernels_impl")
     if mod is not None and hasattr(mod, "_target_key"):
         return mod._target_key(device)
+    if device.type == "xpu":
+        return "xpu:" + torch.xpu.get_device_name(device)
     props = torch.cuda.get_device_properties(device)
     if _IS_HIP_INIT:
         return f"hip:{getattr(props, 'gcnArchName', 'unknown').split(':')[0]}"
@@ -42,7 +44,7 @@ def _coords(device, D, r):
     key = (device.type, device.index, D, r)
     coords = _frequency_cache.get(key)
     if coords is None:
-        if torch.cuda.is_current_stream_capturing():
+        if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
             raise ValueError("Warm up each (device,D,radius) before graph capture")
         H = D // 2 + 1
         entries = []

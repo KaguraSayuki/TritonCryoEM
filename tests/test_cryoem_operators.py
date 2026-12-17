@@ -220,13 +220,23 @@ def test_public_mstep_dispatch(monkeypatch, hip, shifted, interpolation, weighte
         assert result is v2.return_value
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required for Triton execution tests")
+@pytest.fixture
+def gpu_device():
+    for name in ("cuda", "xpu"):
+        module = getattr(torch, name, None)
+        if module is not None and module.is_available():
+            return torch.device(name)
+    if hasattr(tce, "metal") and torch.backends.mps.is_available():
+        return torch.device("mps")
+    pytest.skip("GPU required for operator execution tests")
+
+
 @pytest.mark.parametrize("interpolation", ["linear", "cubic"])
 @pytest.mark.parametrize("use_shifts", [False, True])
 @pytest.mark.parametrize("use_ctf", [False, True])
-def test_strict_adjointness_and_kx0_hermitian(interpolation: str, use_shifts: bool, use_ctf: bool):
+def test_strict_adjointness_and_kx0_hermitian(gpu_device, interpolation: str, use_shifts: bool, use_ctf: bool):
     """Red Lines #2, #3, #5: Verify <P V, Y>_R == <V, P* Y>_R (< 1e-5) and kx=0 Hermitian symmetry."""
-    device = torch.device("cuda")
+    device = gpu_device
     D, N = 32, 24
     radius = D // 2 - 2 if interpolation == "cubic" else D // 2 - 1
 
@@ -268,7 +278,7 @@ def test_strict_adjointness_and_kx0_hermitian(interpolation: str, use_shifts: bo
     G_num, G_den = tce.triton_mstep_backproject(
         Y_masked, R, ctf, fourier_radius_cutoff=radius, shifts=shifts, interpolation=interpolation
     )
-    torch.cuda.synchronize()
+    getattr(torch, device.type).synchronize()
 
     lhs = _hermitian_inner_2d(PV_eff, Y_masked)
     rhs = _hermitian_inner_3d(V, G_num)
@@ -285,10 +295,9 @@ def test_strict_adjointness_and_kx0_hermitian(interpolation: str, use_shifts: bo
         assert herr < 1e-6, f"Hermitian symmetry violated on plane c={c_plane}: {herr:.3e}"
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required for Triton execution tests")
-def test_estep_zero_residual_and_pose_recovery():
+def test_estep_zero_residual_and_pose_recovery(gpu_device):
     """Verify exact pose recovery and zero residual when P == CTF * Project(V, shifts)."""
-    device = torch.device("cuda")
+    device = gpu_device
     D, N, M = 32, 16, 12
     V = _make_hermitian_3d(D, 777, device)
     R_cand = _random_so3(M, 888, device)
@@ -311,7 +320,7 @@ def test_estep_zero_residual_and_pose_recovery():
     P_obs = (P_clean * ctf_grid).contiguous()
 
     scores = tce.triton_estep_pose_search(V, P_obs, R_cand, ctf, shifts=shifts, interpolation="linear")
-    torch.cuda.synchronize()
+    getattr(torch, device.type).synchronize()
     pred_idx = torch.argmin(scores, dim=1)
     assert torch.equal(pred_idx, gt_idx), "Failed to recover exact ground-truth poses with shifts + CTF"
     gt_scores = scores[torch.arange(N, device=device), gt_idx]
