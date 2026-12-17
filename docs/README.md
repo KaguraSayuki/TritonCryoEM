@@ -10,6 +10,9 @@
   - [Mathematical Implementation of the Active Operators](V023_ACTIVE_OPERATORS.md) — Equations, implementation details and benchmarks for eight processing steps.
   - [当前活跃算子数学实现](V023_ACTIVE_OPERATORS_ZH.md) — 八组算子的公式、实现细节与实验结果。
   - [数学符号对照表 / Mathematical notation](V023_OPERATOR_NOTATION.md)
+- **RELION 3.0 / 3.1 / 4 / 5 Bridge · RELION 桥接指南**
+  - [`RELION_BRIDGE.md`](RELION_BRIDGE.md) — Drop-in `triton-cryoem-relion` guide covering `class2d`, `abinitio`, `global`, `refine` (soft posterior, whitening, micelle deflation, paired CtfRefine, Chen 2013 PostProcess), `reconstruct`, `blind`, and the official `--external_reconstruct` hook (English).
+  - [`RELION_BRIDGE_ZH.md`](RELION_BRIDGE_ZH.md) — `triton-cryoem-relion` 完整中文使用指南（RELION External 作业、`v0.2.3` 全套模式与官方重构钩子）。
 - **Workflow & Operator Selection Guides**
   - [`OPERATOR_SELECTION_GUIDE.md`](OPERATOR_SELECTION_GUIDE.md) — Practical step-by-step workflow and operator recipes for large/symmetric complexes (`> 250 kDa`), small `C1` proteins (`< 100 kDa`), detergent-micelle membrane proteins, `512³–1024³` wide boxes, and multi-GPU sharding (English).
   - [`OPERATOR_SELECTION_GUIDE_ZH.md`](OPERATOR_SELECTION_GUIDE_ZH.md) — 冷冻电镜实验流程与算子选型指南（按大蛋白、小蛋白、膜蛋白、超大提取框与多卡切分轴分步推荐）。

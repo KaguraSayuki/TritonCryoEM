@@ -225,29 +225,45 @@
 
 > [!IMPORTANT]
 > **已在使用 RELION？** 现有的挑颗粒、CTF 估计结果与 `.star` 目录均保持不变。
-> 安装（`pip install -e .`）后，`triton-cryoem-relion` 可读取 RELION 3.1 / 4 / 5 的欧拉角、像素或埃单位平移原点及光学组，并在 AMD ROCm 或 NVIDIA CUDA 上写出 `RELION_OUTPUT_NODES.star` 与作业结束标记。
+> 安装（`pip install -e .`）后，`triton-cryoem-relion` 可读取 RELION 3.0 / 3.1 / 4 / 5 的欧拉角、像素或埃单位平移原点、光学组及全零 Zernike 元数据，在 AMD ROCm、NVIDIA CUDA 或 CPU 上直接运行完整 `v0.2.3` 算子管线，并写出 `RELION_OUTPUT_NODES.star` 与作业结束标记。完整参数与 GUI 填表说明见 [docs/RELION_BRIDGE_ZH.md](docs/RELION_BRIDGE_ZH.md)（[English Guide](docs/RELION_BRIDGE.md)）。
 
-模式 A–C 可作为 RELION **External** 作业运行（GUI：*External* 标签页，可执行程序填 `triton-cryoem-relion`，下列选项作为参数），也可从命令行运行：
+所有 External 作业模式均可在 RELION GUI（*External* 标签页，可执行程序填 `triton-cryoem-relion`，原生支持 `--in_parts`、`--in_3dref`、`--in_mask`）或命令行中运行：
 
 ```bash
-# 模式 A —— 由 particles.star 生成零先验三维初始模型并分配姿态
-triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --o External/job002_abinitio/ --mode abinitio --sym C1 --devices auto
+# Stage 0 —— 无参考二维分类与颗粒定心（Op-1 + Op-2）
+triton-cryoem-relion --in_parts Extract/job001/particles.star \
+  --o External/job002_class2d/ --mode class2d --class2d_box_size 128 \
+  --class2d_classes 32 --iterations 10 --mass_kda 500 --devices auto
 
-# 模式 B —— 基于已有姿态的三维重构（通过 --devices 使用一张或多张 GPU）
-triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --o External/job003_rec/ --mode reconstruct --sym C1 --devices auto \
-  --batch_size 64 --oversample 1.5
+# Phase 1 —— 从白噪声生成零先验三维初模（Op-3）
+triton-cryoem-relion --in_parts External/job002_class2d/run_data.star \
+  --o External/job003_abinitio/ --mode abinitio --sym C1 \
+  --abinitio_coarse_method auto --devices auto
 
-# 模式 C —— 局部 Refine3D（0.32° 贝叶斯姿态加权）+ 单颗粒一维 CtfRefine
+# Phase 2 —— 半集独立金标准 SO(3)/SO(2) 极坐标环全局搜索（Op-6 + Op-8）
+triton-cryoem-relion --in_parts External/job002_class2d/run_data.star \
+  --in_3dref External/job003_abinitio/run_class001.mrc --o External/job004_global/ \
+  --mode global --sym C1 --global_views 1024,2048,4096 --solvent_mask auto --devices auto
+
+# Phase 3 —— 多尺度局部 Refine3D（贝叶斯 Top-K 软后验 M-step、彩色噪声白化、配对局部锥与一维 CtfRefine、
+#           可选 Rank-5 环形胶束抑制 --micelle on|auto、半集独立掩膜 + 一维 Wiener 与 Chen 2013 后处理）
+triton-cryoem-relion --in_parts External/job004_global/run_data.star \
+  --in_3dref External/job004_global/run_class001.mrc --o External/job005_refine/ \
+  --mode refine --sym C1 --iterations 1 --posterior_mode soft --whitening 1 \
+  --defocus_polish 1 --micelle auto --solvent_mask auto --wiener_filter 1 --oversample 1.5 --devices auto
+
+# 全流程零先验盲重构（Stage 0 -> Phase 1 -> Phase 2 -> Phase 3 -> 后处理）
 triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --in_3dref External/job002_abinitio/run_class001.mrc --o External/job004_refine/ \
-  --mode refine --sym C1 --iterations 1 --defocus_polish 1 --devices auto
+  --o External/job006_blind/ --mode blind --sym C1 --micelle auto --defocus_polish 1 --devices auto
+
+# 基于已有姿态的直接三维重构（自动立方晶格对称折叠与可选掩膜 FSC）
+triton-cryoem-relion --in_parts Select/job001/particles.star \
+  --o External/job007_rec/ --mode reconstruct --sym O --oversample 1.5 --solvent_mask auto --devices auto
 ```
 
-模式 A 默认 `--iterations 30`，初模盒宽取 min(32, 原始盒宽)，批量大小 64，全局候选方向 1,024 个。尚无完整数据集的实测记录；`v0.2.1` 在 4,096 张 EMPIAR-10028 颗粒上的专用实验耗时 19.26 min、显存 0.436 GiB，但配置不同。全部选项见 `triton-cryoem-relion --help`。
+全部选项见 `triton-cryoem-relion --help`（或 `--version`）；RELION GUI 填表与膜蛋白参数方案见 [docs/RELION_BRIDGE_ZH.md](docs/RELION_BRIDGE_ZH.md)。
 
-**模式 D —— 替换 RELION `Refine3D` / `Class3D` 内部的重构步骤。** 设置 `--external_reconstruct` 后，RELION 会在每次半图重构时调用外部程序：
+**官方 `RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE` 钩子 —— 替换 RELION `Refine3D` / `Class3D` 内部的重构步骤。** 设置 `--external_reconstruct` 后，RELION 会在每次半图重构时调用外部程序：
 
 ```bash
 # 1. 在启动 RELION GUI 或 relion_refine 之前，将 RELION 指向桥接程序
@@ -472,11 +488,14 @@ triton-cryoem/
 │   ├── _mstep.py & refinement_v2.py     # 源端白化因式化 FP64 M-step、HT 梯度、配对局部锥与 CtfRefine
 │   ├── distributed.py                   # 二维多卡分片、ActiveFourierSphere 与周期 k 步 M-step 规约
 │   ├── symmetry.py                      # 133 种点群设置、对称轴检测与立方折叠
+│   ├── micelle.py & postprocess.py      # Rank-5 环形胶束抑制、半集独立软掩膜、一维 Wiener 与 Chen 2013 后处理
 │   ├── math_tools.py & math_tools_nextgen.py
-│   │                                    # 胶束抑制、白化及下一代埃瓦尔德球/构象参考算子
-│   ├── relion_bridge.py                 # RELION 3.1/4/5 STAR 解析、从头建模与多卡 CLI
+│   │                                    # 环形干扰参考算子、纤维表及下一代埃瓦尔德球/构象参考算子
+│   ├── relion_bridge.py & _bridge_modes.py
+│   │                                    # RELION 3.0–5.0 STAR 解析、Stage 0–Phase 3 / blind CLI 与外部重构钩子
 │   └── legacy/                          # 隔离存放的历史与实验性试点模块（不在活跃主干内）
-├── docs/                                # 教程、活跃算子报告、流程指南与路线图
+├── docs/                                # 教程、活跃算子报告、RELION 桥接指南、流程方案与路线图
+│   ├── RELION_BRIDGE.md / _ZH.md        # 完整 triton-cryoem-relion GUI 与 CLI 指南（v0.2.3 全套模式）
 │   ├── EMPIAR_10028.md / _ZH.md         # 图 1 的分步复现教程
 │   ├── EMPIAR_10335.md / _ZH.md         # 图 2 的分步复现教程
 │   ├── EMPIAR_10786.md / _ZH.md         # 图 3（A 类 GPCR）的分步复现教程

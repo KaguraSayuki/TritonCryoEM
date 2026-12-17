@@ -225,29 +225,45 @@ Maps, half-maps, masks, `Coot 1.3.3` protein-relaxed coordinates (rRNA and ions 
 
 > [!IMPORTANT]
 > **Already working in RELION?** Your existing particle picking, CTF estimation and `.star` folders stay as they are.
-> After installation (`pip install -e .`), `triton-cryoem-relion` reads RELION 3.1 / 4 / 5 Euler angles, pixel or Ångström origins and optics groups, and writes `RELION_OUTPUT_NODES.star` plus job exit markers, on either AMD ROCm or NVIDIA CUDA.
+> After installation (`pip install -e .`), `triton-cryoem-relion` reads RELION 3.0 / 3.1 / 4 / 5 Euler angles, pixel or Ångström origins, optics groups, and zero-Zernike metadata, runs the full `v0.2.3` operator suite across AMD ROCm, NVIDIA CUDA, or CPU, and writes `RELION_OUTPUT_NODES.star` plus standard job exit markers. Full flag & GUI guide: [docs/RELION_BRIDGE.md](docs/RELION_BRIDGE.md) ([中文指南](docs/RELION_BRIDGE_ZH.md)).
 
-Modes A–C run as a RELION **External** job (GUI: *External* tab, executable `triton-cryoem-relion`, with the options below as parameters) or from the command line:
+All External job modes run from the RELION GUI (*External* tab, executable `triton-cryoem-relion`, supporting `--in_parts`, `--in_3dref`, `--in_mask`) or from the command line:
 
 ```bash
-# Mode A — zero-prior initial 3D model + pose assignment from particles.star
-triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --o External/job002_abinitio/ --mode abinitio --sym C1 --devices auto
+# Stage 0 — reference-free 2D classification & particle centering (Op-1 + Op-2)
+triton-cryoem-relion --in_parts Extract/job001/particles.star \
+  --o External/job002_class2d/ --mode class2d --class2d_box_size 128 \
+  --class2d_classes 32 --iterations 10 --mass_kda 500 --devices auto
 
-# Mode B — 3D reconstruction from existing poses (one or more GPUs via --devices)
-triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --o External/job003_rec/ --mode reconstruct --sym C1 --devices auto \
-  --batch_size 64 --oversample 1.5
+# Phase 1 — zero-prior initial 3D model from white noise (Op-3)
+triton-cryoem-relion --in_parts External/job002_class2d/run_data.star \
+  --o External/job003_abinitio/ --mode abinitio --sym C1 \
+  --abinitio_coarse_method auto --devices auto
 
-# Mode C — local Refine3D (0.32° Bayesian orientation weights) + 1D per-particle CtfRefine
+# Phase 2 — independent Gold-Standard global SO(3)/SO(2) Polar-Ring search (Op-6 + Op-8)
+triton-cryoem-relion --in_parts External/job002_class2d/run_data.star \
+  --in_3dref External/job003_abinitio/run_class001.mrc --o External/job004_global/ \
+  --mode global --sym C1 --global_views 1024,2048,4096 --solvent_mask auto --devices auto
+
+# Phase 3 — multi-scale local Refine3D (Bayesian Top-K soft M-step, whitening, paired cone & 1D CtfRefine,
+#           optional Rank-5 annular micelle deflation --micelle on|auto, per-half mask + 1D Wiener & Chen 2013 FSC)
+triton-cryoem-relion --in_parts External/job004_global/run_data.star \
+  --in_3dref External/job004_global/run_class001.mrc --o External/job005_refine/ \
+  --mode refine --sym C1 --iterations 1 --posterior_mode soft --whitening 1 \
+  --defocus_polish 1 --micelle auto --solvent_mask auto --wiener_filter 1 --oversample 1.5 --devices auto
+
+# End-to-end zero-prior blind pipeline (Stage 0 -> Phase 1 -> Phase 2 -> Phase 3 -> PostProcess)
 triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --in_3dref External/job002_abinitio/run_class001.mrc --o External/job004_refine/ \
-  --mode refine --sym C1 --iterations 1 --defocus_polish 1 --devices auto
+  --o External/job006_blind/ --mode blind --sym C1 --micelle auto --defocus_polish 1 --devices auto
+
+# Direct 3D reconstruction from existing poses (with cubic-lattice symmetry collapse & optional masked FSC)
+triton-cryoem-relion --in_parts Select/job001/particles.star \
+  --o External/job007_rec/ --mode reconstruct --sym O --oversample 1.5 --solvent_mask auto --devices auto
 ```
 
-Mode A uses `--iterations 30`, an initial-model box of min(32, native box), batch size 64 and 1,024 global orientation candidates by default. It has not been benchmarked on a full dataset; the `v0.2.1` dedicated run on 4,096 EMPIAR-10028 particles took 19.26 min and 0.436 GiB, but used a different configuration. Run `triton-cryoem-relion --help` for all options.
+Run `triton-cryoem-relion --help` (or `--version`) for all options, or see [docs/RELION_BRIDGE.md](docs/RELION_BRIDGE.md) for RELION GUI parameter tables and membrane-protein recipes.
 
-**Mode D — replace the reconstruction step inside RELION `Refine3D` / `Class3D`.** RELION calls an external program for each half-map reconstruction when `--external_reconstruct` is set:
+**Official `RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE` hook — replace the reconstruction step inside RELION `Refine3D` / `Class3D`.** RELION calls an external program for each half-map reconstruction when `--external_reconstruct` is set:
 
 ```bash
 # 1. Point RELION at the bridge before launching the RELION GUI or relion_refine
@@ -472,11 +488,14 @@ triton-cryoem/
 │   ├── _mstep.py & refinement_v2.py     # Source-whitened factorized FP64 M-step, HT grad, paired cone & CtfRefine
 │   ├── distributed.py                   # 2D multi-GPU sharding, ActiveFourierSphere & periodic-k M-step
 │   ├── symmetry.py                      # 133 point-group settings, axis detection & cubic folding
+│   ├── micelle.py & postprocess.py      # Rank-5 annular micelle deflation, per-half solvent mask, 1D Wiener & Chen 2013 FSC
 │   ├── math_tools.py & math_tools_nextgen.py
-│   │                                    # Micelle suppression, whitening & next-gen Ewald/conformational refs
-│   ├── relion_bridge.py                 # RELION 3.1/4/5 STAR parser, Ab-Initio & multi-GPU CLI
+│   │                                    # Annular nuisance refs, fiber tables & next-gen Ewald/conformational refs
+│   ├── relion_bridge.py & _bridge_modes.py
+│   │                                    # RELION 3.0–5.0 STAR parser, Stage 0–Phase 3 / blind CLI & external_reconstruct hook
 │   └── legacy/                          # Isolated historical & experimental pilot modules (outside active core)
-├── docs/                                # Tutorials, active operator report, workflow guides & roadmaps
+├── docs/                                # Tutorials, active operator report, RELION bridge guide, recipes & roadmaps
+│   ├── RELION_BRIDGE.md / _ZH.md        # Complete triton-cryoem-relion GUI & CLI guide (v0.2.3 modes)
 │   ├── EMPIAR_10028.md / _ZH.md         # Step-by-step reproduction of Figure 1
 │   ├── EMPIAR_10335.md / _ZH.md         # Step-by-step reproduction of Figure 2
 │   ├── EMPIAR_10786.md / _ZH.md         # Step-by-step reproduction of Figure 3 (Class A GPCR)

@@ -111,6 +111,16 @@ from .distributed import (
     distributed_refine_defocus_1d,
     distributed_2d_shared_pose_em_step,
 )
+from .micelle import (
+    AnnularMicelleDeflator,
+    diagnose_micelle_spectrum,
+)
+from .postprocess import (
+    apply_mask_and_wiener,
+    build_half_solvent_mask,
+    compute_gold_standard_wiener_filter,
+    postprocess_half_maps,
+)
 
 __all__ = [
     "PolarRingGrid",
@@ -209,4 +219,10 @@ __all__ = [
     "spd2_inverse_logdet",
     "spd3_inverse_logdet",
     "marginal_gaussian",
+    "AnnularMicelleDeflator",
+    "diagnose_micelle_spectrum",
+    "apply_mask_and_wiener",
+    "build_half_solvent_mask",
+    "compute_gold_standard_wiener_filter",
+    "postprocess_half_maps",
 ]
