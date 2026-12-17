@@ -1,7 +1,8 @@
 """Automated repository structure & hygiene gate for TritonCryoEM releases.
 
 Prevents duplicate copies of canonical root files, stray archives (.zip / .tar.gz / .mrc),
-non-ASCII tracked paths, uncategorized top-level directories, and broken Markdown links.
+non-ASCII tracked paths, uncategorized top-level directories, oversized Python monoliths,
+and broken Markdown links.
 """
 
 from __future__ import annotations
@@ -43,6 +44,8 @@ FORBIDDEN_EXTENSIONS = {
     ".zip", ".tar", ".gz", ".7z", ".mrc", ".mrcs", ".map", ".pse",
     ".log", ".pt", ".pth", ".npy", ".npz", ".pyc",
 }
+
+MAX_PYTHON_LINES = 1000
 
 
 def _git_tracked_files() -> list[str]:
@@ -125,6 +128,24 @@ def test_markdown_relative_links_resolve() -> None:
             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
             assert resolved in published, f"Unpublished target in {rel}: {raw_target!r} -> {resolved}"
             assert (REPO_ROOT / resolved).exists(), f"Missing link target in {rel}: {resolved}"
+
+
+def test_python_module_line_limit() -> None:
+    tracked = _git_tracked_files()
+    oversized: list[tuple[int, str]] = []
+    for rel in tracked:
+        if not rel.endswith(".py") or rel in LOCKED_ROOT_SHA256:
+            continue
+        p = REPO_ROOT / rel
+        if not p.is_file():
+            continue
+        n_lines = len(p.read_text(encoding="utf-8").splitlines())
+        if n_lines > MAX_PYTHON_LINES:
+            oversized.append((n_lines, rel))
+    assert not oversized, (
+        f"Tracked Python module(s) exceed {MAX_PYTHON_LINES} lines (excluding SHA-256 locked referee files): "
+        + ", ".join(f"{rel} ({n})" for n, rel in sorted(oversized, reverse=True))
+    )
 
 
 if __name__ == "__main__":

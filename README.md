@@ -491,8 +491,8 @@ triton-cryoem/
 │   ├── micelle.py & postprocess.py      # Rank-5 annular micelle deflation, per-half solvent mask, 1D Wiener & Chen 2013 FSC
 │   ├── math_tools.py & math_tools_nextgen.py
 │   │                                    # Annular nuisance refs, fiber tables & next-gen Ewald/conformational refs
-│   ├── relion_bridge.py & _bridge_modes.py
-│   │                                    # RELION 3.0–5.0 STAR parser, Stage 0–Phase 3 / blind CLI & external_reconstruct hook
+│   ├── relion/ & relion_bridge.py
+│   │                                    # Modular RELION 3.0–5.0 STAR I/O, Stage 0–Phase 3 / blind CLI & external_reconstruct hook
 │   └── legacy/                          # Isolated historical & experimental pilot modules (outside active core)
 ├── docs/                                # Tutorials, active operator report, RELION bridge guide, recipes & roadmaps
 │   ├── RELION_BRIDGE.md / _ZH.md        # Complete triton-cryoem-relion GUI & CLI guide (v0.2.3 modes)

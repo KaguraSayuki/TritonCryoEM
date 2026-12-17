@@ -491,8 +491,8 @@ triton-cryoem/
 │   ├── micelle.py & postprocess.py      # Rank-5 环形胶束抑制、半集独立软掩膜、一维 Wiener 与 Chen 2013 后处理
 │   ├── math_tools.py & math_tools_nextgen.py
 │   │                                    # 环形干扰参考算子、纤维表及下一代埃瓦尔德球/构象参考算子
-│   ├── relion_bridge.py & _bridge_modes.py
-│   │                                    # RELION 3.0–5.0 STAR 解析、Stage 0–Phase 3 / blind CLI 与外部重构钩子
+│   ├── relion/ & relion_bridge.py
+│   │                                    # 模块化 RELION 3.0–5.0 STAR 解析、Stage 0–Phase 3 / blind CLI 与外部重构钩子
 │   └── legacy/                          # 隔离存放的历史与实验性试点模块（不在活跃主干内）
 ├── docs/                                # 教程、活跃算子报告、RELION 桥接指南、流程方案与路线图
 │   ├── RELION_BRIDGE.md / _ZH.md        # 完整 triton-cryoem-relion GUI 与 CLI 指南（v0.2.3 全套模式）

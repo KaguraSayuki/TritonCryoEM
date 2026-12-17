@@ -44,7 +44,7 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["triton_cryoem", "triton_cryoem.legacy"]
+packages = ["triton_cryoem", "triton_cryoem.relion", "triton_cryoem.legacy"]
 py-modules = ["triton_cryoem_kernels"]
 
 [tool.pytest.ini_options]
