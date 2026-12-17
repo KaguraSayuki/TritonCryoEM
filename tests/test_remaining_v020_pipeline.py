@@ -126,7 +126,7 @@ class PipelineTests(unittest.TestCase):
                          {"stage": 2, "half": 1, "part_size": 1024, "next_particle": 2048})
 
     def test_atomic_save_failure_preserves_prior_checkpoint(self):
-        source = (ROOT / "benchmarks/cryoem/run_empiar10028_closed_loop_v2.py").read_text(encoding="utf-8")
+        source = (ROOT / "benchmarks/cryoem/_empiar10028_v2_ops.py").read_text(encoding="utf-8")
         function = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "atomic_torch_save")
         with tempfile.TemporaryDirectory() as temporary:
             checkpoint = Path(temporary) / "part.pt"
