@@ -5,7 +5,6 @@ import math
 import sys
 
 import torch
-import torch.nn.functional as F
 
 try:
     import triton
@@ -787,11 +786,6 @@ def _half_mm(a, b):
         _polar_half_mm_kernel[(_triton_mod.cdiv(m, 32), _triton_mod.cdiv(n, 64), len(aa))](
             aa, bb, out, m, n, k, 32, 64, 32, num_warps=4)
         return out.reshape(*shape, m, n)
-    # Accelerate uses a different reduction for one or a few rows. Keep
-    # small particle batches on the same FP32 path as their larger peers.
-    if (sys.platform == "darwin" and a.device.type == "cpu" and a.ndim == b.ndim == 2
-            and 0 < len(a) < 16):
-        return (F.pad(a.float(), (0, 0, 0, 16-len(a))) @ b.float())[:len(a)]
     # Never return a half-output GEMM: it can overflow before de-scaling.
     return a.float() @ b.float()
 
