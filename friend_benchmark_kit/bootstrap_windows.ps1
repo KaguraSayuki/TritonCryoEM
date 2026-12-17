@@ -7,7 +7,7 @@ $KitDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location -LiteralPath $KitDir
 
 Write-Host "==========================================================================" -ForegroundColor Cyan
-Write-Host "  TritonCryoEM v0.2.1 — 显卡跨平台科研算子一键测速包 (RTX 40/50 系 & RDNA4)" -ForegroundColor Cyan
+Write-Host "  TritonCryoEM v0.2.3 — 显卡跨平台科研算子一键测速包 (RTX 40/50 系 & RDNA4)" -ForegroundColor Cyan
 Write-Host "==========================================================================" -ForegroundColor Cyan
 
 if (Get-Command "nvidia-smi.exe" -ErrorAction SilentlyContinue) {

@@ -17,7 +17,7 @@ def build_zip(out_path: pathlib.Path | None = None) -> pathlib.Path:
     if out_path is None:
         dist_dir = repo_root / "dist"
         dist_dir.mkdir(parents=True, exist_ok=True)
-        out_path = dist_dir / "TritonCryoEM_Friend_Bench_v0.2.1.zip"
+        out_path = dist_dir / "TritonCryoEM_Friend_Bench_v0.2.3.zip"
 
     root_files = [
         "SPEC.md",

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title TritonCryoEM v0.2.1 - Friend 1-Click GPU Benchmark
+title TritonCryoEM v0.2.3 - Friend 1-Click GPU Benchmark
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap_windows.ps1" %*
 set EXIT_CODE=%ERRORLEVEL%
 if not "%EXIT_CODE%"=="0" (

@@ -1,4 +1,4 @@
-"""Universal 1-Click Friend GPU Benchmark Runner & Telemetry Bundler for TritonCryoEM v0.2.1.
+"""Universal 1-Click Friend GPU Benchmark Runner & Telemetry Bundler for TritonCryoEM v0.2.3.
 
 Executes the exact SHA-256 locked `01_probe_roofline.py` and `cryo_bench_harness.py`
 across D in {64, 128, 192, 256, 320} (using per-box subprocess isolation on Windows to
@@ -245,7 +245,7 @@ def render_friend_markdown_report(
     )
 
     lines = [
-        f"# TritonCryoEM v0.2.1 显卡跨平台实测战报 —— `{gpu_name}`",
+        f"# TritonCryoEM v0.2.3 显卡跨平台实测战报 —— `{gpu_name}`",
         "",
         f"> **测试完成时间**：`{bench_doc['timestamp_utc']}`  ",
         f"> **物理裁判锁校验**：`cryo_bench_harness.py` (`{bench_doc['harness_sha256'][:16]}...`) —— **100% 校验通过**  ",

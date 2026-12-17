@@ -14,7 +14,7 @@ Outputs are written to `friend_benchmark_kit/results_out/` (~40 KB `.zip` bundle
 
 ## Building a Standalone `.zip` for Friends without Git
 
-To package a self-contained `.zip` into `dist/TritonCryoEM_Friend_Bench_v0.2.1.zip` (git-ignored):
+To package a self-contained `.zip` into `dist/TritonCryoEM_Friend_Bench_v0.2.3.zip` (git-ignored):
 
 ```bash
 python friend_benchmark_kit/build_standalone_zip.py

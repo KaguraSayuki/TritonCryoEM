@@ -4,7 +4,7 @@ message: "If you use TritonCryoEM in your research or software, please cite it u
 type: software
 version: 0.2.3
 doi: "10.5281/zenodo.25093950"
-date-released: "2026-12-15"
+date-released: "2026-12-17"
 license: MIT
 repository-code: "https://github.com/M1yahanya-Yu/TritonCryoEM"
 authors:
