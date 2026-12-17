@@ -536,19 +536,20 @@ def local(st,source,label,spec,polish=False,probe_input=None):
     prog.send(phase,detail+'  ·  估计噪声',0,st.N,now=True)
     inv=cl.estimate_half_shell_noise_variance(st,V,R,S,C,ra,dev,batch_size=min(96,st.N)).reciprocal().contiguous()
     opts={}
+    r_max = D0 // 2 - 1
     if polish:
         C,df=cl.run_defocus_polish_half(Watch(st,phase,f'半集 {h}  ·  逐颗粒欠焦修正'),V,R,S,C,inv,dev,
                                          batch_size=96)
         opts=dict(r_align_min=35,sigma_rot_deg=.35,sigma_shift_px=.25)
         # Recompute this half's map with its own updated CTF before local refinement.
         V,_,recon=cl.reconstruct_half_compact(Watch(st,phase,f'半集 {h}  ·  更新 CTF 后回投'),
-                     R,S,C,inv,360,179,dev,batch_size=96,max_shell_r=179,tau_reg_scale=.005)
+                     R,S,C,inv,D0,r_max,dev,batch_size=96,max_shell_r=r_max,tau_reg_scale=.005)
         del _
         clear()
     prog.send(phase,detail,0,st.N,now=True)
     from benchmarks.cryoem.empiar10028_fast_local import run_local_cone_em_stage_half
     R,S,vf,vr,info=run_local_cone_em_stage_half(Watch(st,phase,detail),V,R,S,C,inv,
-                d,ra,rc,step,cone,hw,dx,dev,batch_size=bs,tau_reg_scale=.005 if rc==179 else .02,**opts)
+                d,ra,rc,step,cone,hw,dx,dev,batch_size=bs,tau_reg_scale=.005 if rc==r_max else .02,d0=D0,**opts)
     if not all(bool(torch.isfinite(x).all()) for x in (R,S,C,vf)):
         raise ValueError('Nonfinite local result')
     if probe_input is not None:

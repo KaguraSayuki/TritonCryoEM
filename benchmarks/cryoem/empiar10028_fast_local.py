@@ -65,7 +65,7 @@ def _moments(weights, indices):
 
 
 class _Wide:
-    def __init__(self, d, radius, offsets, x, y):
+    def __init__(self, d, radius, offsets, x, y, *, d0=D0):
         if not 0 < radius < d//2 or d % 2:
             raise ValueError('Invalid reconstruction disk')
         # Morton order is valid if frequencies are independent and unique.
@@ -76,12 +76,13 @@ class _Wide:
                 not (kx*kx+ky*ky <= radius*radius).all() or
                 torch.unique(kx*d+ky).numel() != x.numel()):
             raise ValueError('Expected canonical compact half-disk coordinates')
+        self.d0 = int(d0)
         self.x, self.y = x.contiguous(), y.contiguous()
         self.radius = radius
         self.indices = _split_pairs(offsets)
         n = len(self.indices[0])
         delta = offsets[self.indices[0]].double()
-        axes = m._axes(delta, D0, radius+1)
+        axes = m._axes(delta, self.d0, radius+1)
         self.phase = axes.new_empty((n, len(x), 2))
         m._offset_products[(triton.cdiv(len(x), 128), n)](
             axes, self.x, self.y, self.phase, len(x), radius+1, enable_fp_fusion=False)
@@ -95,8 +96,8 @@ class _Wide:
                 not acc.den.is_contiguous() or post["p_top_q"].size(-1) != 2*len(self.phase)+1):
             raise ValueError("Unsupported accumulator or shift grid")
         width = self.radius+1
-        axes = m._axes(base, D0, width)
-        terms = m._terms(raw, ct, axes, self.x, self.y, precision, D0, width)
+        axes = m._axes(base, self.d0, width)
+        terms = m._terms(raw, ct, axes, self.x, self.y, precision, self.d0, width)
         p = _moments(post["p_top_q"][ids, slots], self.indices)
         rho = post["rho_top"][ids, slots].clamp_min(1.e-8).contiguous()
         selected = cone[post["j_top"][ids, slots], :, :2]
@@ -122,18 +123,18 @@ def _relative(a, b):
     return float(err.sqrt()/norm(b).clamp_min(1e-30))
 
 
-def _check(d, radius, offsets, x, y, batch):
+def _check(d, radius, offsets, x, y, batch, *, d0=D0):
     raw, rb, base, ct, cone, post, precision = batch
     n = min(8, len(raw))
     subset = {k: v[:n] for k, v in post.items()}
-    report = dict(particles=n, D=d, shell=radius, shifts=len(offsets), max_relative_l2=MAX_REL_L2,
+    report = dict(particles=n, D=d, d0=int(d0), shell=radius, shifts=len(offsets), max_relative_l2=MAX_REL_L2,
                   method="legacy", num_relative_l2=None, den_relative_l2=None)
     try:
         baseline = v2.InVRAMAccumulator(d, raw.device)
         v2.accumulate_whitened_soft_mstep_batch(
             baseline, raw[:n], rb[:n], base[:n], ct[:n], cone, offsets, subset, x, y, precision,
-            d0=D0, fourier_radius_cutoff=radius, method="legacy")
-        fast = _Wide(d, radius, offsets, x, y)
+            d0=d0, fourier_radius_cutoff=radius, method="legacy")
+        fast = _Wide(d, radius, offsets, x, y, d0=d0)
         test = v2.InVRAMAccumulator(d, raw.device)
         fast(test, raw[:n], rb[:n], base[:n], ct[:n], cone, subset, precision)
         num = _relative(test.num, baseline.num)
@@ -198,6 +199,7 @@ def run_local_cone_em_stage_half(
     D_next, r_align, r_recon, step_deg, cone_deg, sh_hw, sh_step_px, device,
     r_align_min=1, sigma_rot_deg=None, sigma_shift_px=None, batch_size=128,
     tau_reg_scale=.02, p_start=0, p_end=None, init_acc_state=None, finalize=True,
+    d0=D0,
 ):
     """Drop-in half-stage using the original 80S pose and posterior rules."""
     t0 = time.perf_counter()
@@ -254,7 +256,7 @@ def run_local_cone_em_stage_half(
             torch.cuda.synchronize(device)
             tic = time.perf_counter()
             scores = v2.triton_estep_local_cone(V_ref, raw[:, :ka].contiguous(), rb, ss, ct,
-                         cone, offsets, x[:ka], y[:ka], w, d0=D0, paired_shifts=True)
+                         cone, offsets, x[:ka], y[:ka], w, d0=d0, paired_shifts=True)
             post = v2.select_posterior_topk(scores, prior, mass_target=.995, max_rot_keep=8,
                         log_prior_shift=shift_prior, enforce_mass_target=False)
             del scores
@@ -263,14 +265,14 @@ def run_local_cone_em_stage_half(
             if first:
                 tick = time.perf_counter()
                 fast, report = _check(D_next, r_recon, offsets, x, y,
-                                      (raw, rb, ss, ct, cone, post, precision))
+                                      (raw, rb, ss, ct, cone, post, precision), d0=d0)
                 report['check_seconds'] = round(time.perf_counter()-tick, 4)
                 first = False
             tick = time.perf_counter()
             if fast is None:
                 count = v2.accumulate_whitened_soft_mstep_batch(
                     acc, raw, rb, ss, ct, cone, offsets, post, x, y, precision,
-                    d0=D0, fourier_radius_cutoff=float(r_recon), method="legacy")
+                    d0=d0, fourier_radius_cutoff=float(r_recon), method="legacy")
             else:
                 try:
                     count = fast(acc, raw, rb, ss, ct, cone, post, precision)

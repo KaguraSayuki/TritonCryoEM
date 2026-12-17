@@ -94,8 +94,8 @@ def _taper(x):
     return 0.5 + 0.5 * np.cos(np.pi * np.clip(x, 0, 1))
 
 
-def _mask(fa, fb, shell, pixel):
-    """Low-pass 80S contour, with Euclidean expansion on a bounded subvolume."""
+def _mask(fa, fb, shell, pixel, *, radius_limit_A=152.0):
+    """Low-pass molecular contour, with Euclidean expansion on a bounded subvolume."""
     n = len(shell)
     fov = n * pixel
     f = (fa + fb) * 0.5
@@ -104,7 +104,7 @@ def _mask(fa, fb, shell, pixel):
     f *= lp[shell]
     smooth = fft.irfftn(f, s=(n,) * 3, overwrite_x=True, workers=2)
     del f
-    r = min(152 / pixel, 0.32 * n)
+    r = 0.32 * n if radius_limit_A is None else min(float(radius_limit_A) / pixel, 0.32 * n)
     expand, edge = min(4 / pixel, n * 0.04), min(10 / pixel, n * 0.09)
     extent = min(int(np.ceil(r + expand + edge)), (n - 1) // 2)
     box = (slice(n // 2 - extent, n // 2 + extent + 1),) * 3
@@ -179,7 +179,7 @@ def _save(path, v, pixel):
         m.update_header_stats()
 
 
-def postprocess(a, b, box_apix, out):
+def postprocess(a, b, box_apix, out, *, radius_limit_A=152.0, seed=1002804):
     """Measure half-map FSC first, then write a raw average and a display map."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -187,14 +187,14 @@ def postprocess(a, b, box_apix, out):
     n, fov = len(a), len(a) * float(box_apix)
     raw, rms = _curve(fa, fb, shell)
     summary = _raw_summary(raw, fov)
-    mask, mask_info = _mask(fa, fb, shell, box_apix)
+    mask, mask_info = _mask(fa, fb, shell, box_apix, radius_limit_A=radius_limit_A)
     masked, _ = _curve(fft.rfftn(a * mask, workers=2), fft.rfftn(b * mask, workers=2), shell)
     h = np.arange(1, len(raw) + 1)
     # High-resolution noise substitution (Chen et al., 2013). Leave two
     # transition shells uncorrected after phase randomization begins.
     hits = h[(h >= 8) & (raw < 0.8)]
     start = min(int(hits[0]) if hits.size else n // 6, n // 2 - 4)
-    rng = np.random.default_rng(1002804)
+    rng = np.random.default_rng(seed)
     nulls = np.stack([_curve(_masked_fft(fa, shell, start, rng, mask),
                              _masked_fft(fb, shell, start, rng, mask), shell)[0]
                       for _ in range(4)])
@@ -245,7 +245,7 @@ def postprocess(a, b, box_apix, out):
         return [float(v) if np.isfinite(v) else None for v in curve]
 
     report = dict(summary, box_size=n, apix_A=float(box_apix), mask=mask_info,
-                  correction_start_shell=int(start + 3), phase_randomization_seed=1002804,
+                  correction_start_shell=int(start + 3), phase_randomization_seed=int(seed),
                   phase_randomization_repeats=4, freqs_invA=values(freq),
                   fsc_unmasked=values(raw), fsc_masked=values(masked),
                   fsc_phase_rand=values(null), fsc_phase_rand_sd=values(nulls.std(0, ddof=1)),

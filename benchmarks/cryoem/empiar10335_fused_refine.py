@@ -921,12 +921,15 @@ def _symmetry_branch():
     return chosen, frame.T[None]@canonical@frame[None], center
 
 
-def _oversampled_observations(full, flat_os, *, fp64):
-    """Preserve shifts in pixels and the original FFT normalization on the 192 grid."""
+def _oversampled_observations(full, flat_os, *, fp64, d_os=None):
+    """Preserve shifts in pixels and the original FFT normalization on the 1.5x padded grid."""
+    d_in = int(full.shape[-2])
+    d_pad = d_in + d_in // 2 if d_os is None else int(d_os)
+    pad = (d_pad - d_in) // 2
     if fp64:
         full = full.to(torch.complex128)
-    image = torch.fft.fftshift(torch.fft.irfft2(full, s=(D, D)), dim=(-2, -1))
-    image = F.pad(image, (32, 32, 32, 32))
+    image = torch.fft.fftshift(torch.fft.irfft2(full, s=(d_in, d_in)), dim=(-2, -1))
+    image = F.pad(image, (pad, pad, pad, pad))
     padded = torch.fft.rfft2(torch.fft.ifftshift(image, dim=(-2, -1)))
     return padded.flatten(1)[:, flat_os].contiguous()
 
@@ -952,10 +955,12 @@ def local_pass(volume, ids, observations, ctf, rotations, shifts, noise, tau, *,
     precision[(kx == 0)&(ky == 0)] = 0
     # Compact grid contains independent Hermitian modes, each with multiplicity 2.
     likelihood_weight = 2*precision
-    acc, acc_os = InVRAMAccumulator(D), InVRAMAccumulator(192) if polish else None
+    d_os = D + D // 2
+    r_os = d_os // 2 - 3
+    acc, acc_os = InVRAMAccumulator(D), InVRAMAccumulator(d_os) if polish else None
     if polish:
-        flat_os, kx_os, ky_os = compact_disk(192, 93, torch.device("cuda"))
-        precision_os = _source_precision(noise, 93., size=192)[flat_os]
+        flat_os, kx_os, ky_os = compact_disk(d_os, r_os, torch.device("cuda"))
+        precision_os = _source_precision(noise, float(r_os), size=d_os)[flat_os]
     first, changes, edges, mass = 0, [], [], []
     if state is not None:
         first, changes, edges, mass = state["next"], state["changes"], state["edges"], state["mass"]
@@ -1010,9 +1015,9 @@ def local_pass(volume, ids, observations, ctf, rotations, shifts, noise, tau, *,
                 symmetry_group=group, method=mstep_method)
         if polish:
             with timer.section("oversampled_soft_mstep_1p5x"):
-                padded = _oversampled_observations(full, flat_os, fp64=group is None)
+                padded = _oversampled_observations(full, flat_os, fp64=group is None, d_os=d_os)
                 accumulate_whitened_soft_mstep_batch(acc_os, padded, rb, sb, ctf[ix].contiguous(),
-                    q, offsets, post, kx_os, ky_os, precision_os, d0=192, fourier_radius_cutoff=93.,
+                    q, offsets, post, kx_os, ky_os, precision_os, d0=d_os, fourier_radius_cutoff=float(r_os),
                     symmetry_group=group, method=mstep_method)
         print("Local", path.stem, lo+len(ix), "/", len(ids), "step", step, flush=True)
         if ((lo//batch+1) % 16 == 0) and lo+len(ix) < len(ids):

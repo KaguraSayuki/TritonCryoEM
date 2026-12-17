@@ -1,6 +1,6 @@
 # TritonCryoEM (`v0.2.3`)
 
-**English | [中文文档 (README_ZH.md)](README_ZH.md) | [Reproduce Figure 1 (docs/EMPIAR_10028.md)](docs/EMPIAR_10028.md) | [Mathematical Implementation of the Active Operators (docs/V023_ACTIVE_OPERATORS.md)](docs/V023_ACTIVE_OPERATORS.md) | [Operator Selection Guide (docs/OPERATOR_SELECTION_GUIDE.md)](docs/OPERATOR_SELECTION_GUIDE.md) | [Version Roadmap (docs/ROADMAP.md)](docs/ROADMAP.md)**
+**English | [中文文档 (README_ZH.md)](README_ZH.md) | [Reproduce Figures 1–3: 80S](docs/EMPIAR_10028.md) · [Streptavidin](docs/EMPIAR_10335.md) · [GPCR](docs/EMPIAR_10786.md) | [Mathematical Implementation of the Active Operators (docs/V023_ACTIVE_OPERATORS.md)](docs/V023_ACTIVE_OPERATORS.md) | [Operator Selection Guide (docs/OPERATOR_SELECTION_GUIDE.md)](docs/OPERATOR_SELECTION_GUIDE.md) | [Version Roadmap (docs/ROADMAP.md)](docs/ROADMAP.md)**
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1AtxKD1TFsxyppoJvQfzZQDQEpY5BNyFt)
 [![Code DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25093950.svg)](https://doi.org/10.5281/zenodo.25093950)
@@ -23,6 +23,7 @@
 | Check that your GPU and Python environment work | [Tutorial step 1](docs/EMPIAR_10028.md#1-test-the-setup-with-four-synthetic-particles): four synthetic particles, two tests | A few minutes, no data download |
 | Reproduce Figure 1 (80S, 3.12 Å) | [docs/EMPIAR_10028.md](docs/EMPIAR_10028.md) ([中文](docs/EMPIAR_10028_ZH.md)) | ~51 GiB download, ~48 min on an RX 9070 XT |
 | Reproduce Figure 2 (streptavidin, 2.64 Å) | [docs/EMPIAR_10335.md](docs/EMPIAR_10335.md) ([中文](docs/EMPIAR_10335_ZH.md)) | ~753 MB download, ~7.5 min of Phase 1–3 compute on an RX 9070 XT |
+| Reproduce Figure 3 (Class A GPCR, 3.58 Å) | [docs/EMPIAR_10786.md](docs/EMPIAR_10786.md) ([中文](docs/EMPIAR_10786_ZH.md)) | ~9.1 GiB HTTP-streamed compact cache, ~34.5 min compute on an RX 9070 XT |
 | Call the operators from Python | [Python API](#python-api-warpemtorch-projectors-coordinate-convention) | — |
 | Use from an existing RELION project | [RELION integration](#relion-31--4--5-integration-triton-cryoem-relion) | — |
 | Time your own GPU | [Community GPU benchmark](#community-gpu-benchmark-3-minute-portable-kit) | ~3 min |
@@ -33,9 +34,12 @@
 ![Figure 2 — TritonCryoEM v0.2.3 4 px-Jitter 52 kDa Streptavidin (EMPIAR-10335, 2.64 Å / 2.65 Å), Rigid PDB 6J6K Validation & Active Operator Speedups](figures/v020/fig_v023_10335_jitter4_pdb_validation.png)
 <p align="center"><sub><em>Figure 2 — 52 kDa streptavidin (EMPIAR-10335, 11,402 particles, D2). The deposited particles are first re-centred with the deposited STAR origins, then every particle receives a synthetic random shift of 3.5–4.5 px in a random direction; neither the deposited poses nor the shift labels are given to the fitting. Phases 1–3 take 7 min 29 s on a single RX 9070 XT; Stage 0 is not part of this run. (A) handedness-corrected native 128³ density map rigidly fitted against PDB 6J6K tetramer (chains A–D; CC<sub>mask</sub> = 0.807; map-to-model FSC<sub>0.5</sub> = 2.93 Å); (B–C) 4× Fourier-interpolated isomesh close-ups (display upsampling only) of Trp21/Tyr22/Phe29 aromatics (4.0σ) and the Trp92 indole at high contour (7.5σ, local CC = 0.909); (D) 128-replicate phase-randomized FSC (native 128³ 2.64 Å / 1.5× 192³→128³ 2.65 Å); (E) P1–P3 end-to-end ablation waterfall; (F) pairwise single-batch speedups and FP64 accuracy checks across active v0.2.3 GPU/math operators.</em></sub></p>
 
+![Figure 3 — TritonCryoEM v0.2.3 Zero-Prior Blind Class A GPCR (EMPIAR-10786, 3.58 Å, 34m 33s compute), Raw Unmasked Orthogonal Slices & Rigid PDB 7RMI Validation](figures/v020/fig_v023_gpcr_10786_blind_pdb_validation.png)
+<p align="center"><sub><em>Figure 3 — Zero-prior blind Class A GPCR membrane complex reconstruction (EMPIAR-10786, NK1R–miniGs/q70–Gβγ–Nb35, 59,926 particles, C1, 320³, 0.835 Å/px, LMNG/GDN/CHS detergent micelle; single AMD RX 9070 XT, 34 min 33 s pure compute / 35 min 01 s including Stage 0+Phase 1 hand-over, 3.77 GiB peak allocated VRAM; no prior poses, shifts, or external reference—only buffer metadata enabling <code>--micelle on</code>): (A) Guinier-sharpened pure opaque subunit-colored blind density (zero overlaid ribbons, same hand as EMD-24572) inside a translucent 12 Å micelle ghost (CC<sub>mask</sub> = 0.848 vs. official EMD-24572; rigid PDB 7RMI fit over 7,205 heavy atoms with 0 atoms moved gives CC<sub>mask</sub> = 0.624, map-to-model FSC<sub>0.5</sub> = 4.24 Å); (B) 4× Fourier-interpolated isomesh close-up (display upsampling only) of the SP6-11 biased peptide agonist in its pocket (Chain S, local CC 0.56–0.63); (C) miniGs/q70 Switch II / α2 aromatic triad (Chain A:233–247; Trp234, Phe238, Phe246 local CC 0.76–0.80; median local CC 0.647 over 119 aromatics); (D) raw unmasked, unsharpened native 320³ central orthogonal slices (XY / XZ / YZ) showing individual transmembrane α-helices resolved directly inside the fuzzy detergent micelle halo; (E) Chen 2013 phase-randomized half-map FSC<sub>true</sub> (3.58 Å at 0.143; 4.16 Å unmasked) and cross-FSC vs. official EMD-24572 (FSC<sub>0.5</sub> = 3.56 Å); (F) 34 min 33 s (2,072.9 s) pure-compute stage breakdown.</em></sub></p>
+
 ---
 
-## Reproducing Figures 1 and 2
+## Reproducing Figures 1, 2, and 3
 
 **Figure 1 (EMPIAR-10028, 80S).** The step-by-step tutorial is [docs/EMPIAR_10028.md](docs/EMPIAR_10028.md) (Chinese: [docs/EMPIAR_10028_ZH.md](docs/EMPIAR_10028_ZH.md)). It starts from the deposited, extracted particles (360 × 360 px, 1.34 Å/px) and keeps the deposited particle selection, half-set split and CTF parameters. No angles, shifts or 3D reference are passed in; the initial model is built from white noise in C1.
 
@@ -71,6 +75,19 @@ Timing and the last digits of the FSC depend on hardware, compilation cache and 
 
 The whole run is `python -m benchmarks.cryoem.repro10335 --data "$WORK" --download` (prepare → p1 → p2 → p3 → post); the tutorial also shows how to run each stage separately and resume.
 
+**Figure 3 (EMPIAR-10786, Class A GPCR membrane complex).** The step-by-step tutorial is [docs/EMPIAR_10786.md](docs/EMPIAR_10786.md) (Chinese: [docs/EMPIAR_10786_ZH.md](docs/EMPIAR_10786_ZH.md)). It streams the 59,926 pre-selected particles (320 × 320 px, 0.835 Å/px; ~135 kDa protein + ~50 kDa detergent micelle) from EBI via HTTP `Range` requests directly into a ~9.1 GiB compact cache without saving the ~24.5 GB raw `.mrcs` or reading any pose/shift columns. The pipeline builds a `C1` initial model from white noise and applies per-half independent soft solvent masks, 1D gold-standard `FSC_true(r)` Wiener filtering, and GPU Rank-5 annular micelle deflation $\Pi_n$ across all local cones (`--micelle on`, or `--micelle auto` via the blind 2D spectral diagnostic).
+
+| Item | Value in the reference run |
+|---|---|
+| Hardware / software | RX 9070 XT 16 GB, native Windows ROCm, Python 3.12, PyTorch `2.9.1+rocm7.13.0`, `triton-windows 3.9.0.post30` |
+| Disk | Streamed compact cache ~9.1 GiB, outputs ~3 GiB (no 24.5 GB raw stack stored); reserve ~15 GiB on a local SSD |
+| Particles | 59,926 deposited pre-selected particles (deterministic even/odd split: 29,963 + 29,963; 38 corrupt slices zeroed safely) |
+| Peak allocated VRAM | 3.77 GiB |
+| Wall-clock | 2,072.9 s (34 min 33 s) pure compute (2,101.0 s / 35 min 01 s including 28.1 s SHA-256-verified Stage 0 + Phase 1 hand-over); excludes streaming pack and probe |
+| Result | Locked final half-map $\mathrm{FSC}_{\mathrm{true},0.143}$ = **3.584 Å** (4.163 Å unmasked; $B = -67.6\text{ Å}^2$; same-mask 59k single-pass Oracle ceiling 3.401 Å); `CC_mask = 0.848` vs. `EMD-24572` (cross-FSC<sub>0.5</sub> = 3.56 Å); rigid `7RMI` map-to-model FSC<sub>0.5</sub> = 4.24 Å |
+
+The full blind run is `python -m benchmarks.cryoem.run_empiar10786_blind --cache "$CACHE" --out "$OUT" --micelle on --phase1-q 9 --phase1-max-shell 20` (preceded by `tests/test_empiar10786_blind.py`, `--prepare`, and `--probe` to verify blind isolation and numerical accuracy).
+
 ---
 
 ## Pipeline Terminology
@@ -82,18 +99,20 @@ The driver uses its own stage names. The table maps them to the closest RELION j
 | Stage 0 | Reference-free 2D classification per half-set and per-particle centring | `Class2D` |
 | Phase 1 | Low-resolution initial model from white noise, shared by both half-sets | `InitialModel` (3D initial model) |
 | Phase 2 | Independent half-set global orientation search (Polar-Ring scorer) | `Refine3D`, early global iterations |
-| Phase 3 | Local orientation refinement `128³ → 192³ → 360³` and 1D per-particle defocus refinement | `Refine3D` local iterations + `CtfRefine` |
+| Phase 3 | Local orientation refinement `128³ → 192³ → 320³/360³`, optional Rank-5 micelle deflation $\Pi_n$, and 1D per-particle defocus refinement | `Refine3D` local iterations + `CtfRefine` |
 | PostProcess | Soft mask, phase-randomization-corrected FSC, B-factor sharpening | `PostProcess` |
 
 ---
 
 ## Limitations
 
+- **All `v0.2.3` timings measure single-class ($K=1$) reconstruction from pre-curated stacks and exclude `Class3D` and multi-body refinement.** Figures 1–3 start from deposited pre-selected particle stacks and do not include raw-micrograph motion correction, particle picking, CTF estimation, multi-class `Class3D` / heterogeneous curation, or multi-body/focused domain refinement. In real-world structure determination—especially for flexible complexes such as Class A GPCRs with hinge motion between the transmembrane core and G-protein heterotrimer—`Class3D` curation and multi-body refinement represent a substantial fraction of total wall-clock time; our timings are therefore not directly comparable to full raw-to-map workflows that include those steps.
+- **Without blind `Class3D` or per-particle outlier down-weighting, narrow fine cones re-admit outlier noise.** In the single-class ($K=1$) EMPIAR-10786 blind run, ~17% misaligned or conformationally heterogeneous particles have their high-frequency noise averaged down during intermediate wide-cone soft-marginalized stages (e.g., `192³` `local_2`), which can transiently yield a slightly higher nominal FSC than later fine cones (`0.8°`) where outlier noise re-enters coherently. For fair, lock-in-free reporting, we strictly lock and report only the final `polished` full-box half-maps (`3.584 Å`), never cherry-picking intermediate coarse stages.
 - **Stage 0 on raw, uncentred small proteins is unsolved.** The 52 kDa result in Figure 2 starts from particles re-centred with the deposited origins, adds synthetic jitter, and skips Stage 0. On raw low-SNR ~50 kDa stacks, Stage 0 can lock onto wide offsets or lose classes in late epochs. The candidate preprocessing design is described under `v0.2.3` below and remains experimental (`triton_cryoem/legacy/`).
 - **Multi-GPU speed-ups have not been measured.** The 2D sharding code passes 49 `Gloo` and GPU tests, but all timings were taken on single-GPU hosts.
 - **No head-to-head comparison with RELION 5 yet.** Operator speed-ups below are against chunked PyTorch + `torch-projectors` and against our own `hipBLASLt` implementation, not against compiled RELION 5 HIP/CUDA.
 - **Phase 2 of the Figure 2 pipeline is architecture-specific.** Its WMMA operators require `gfx1201` (RDNA 4); other GPUs cannot yet run that tutorial end to end.
-- **Map-to-model validation is rigid-body only.** The deposited models are fitted after handedness correction without moving atoms (map-to-model FSC<sub>0.5</sub>: 3.692 Å for 80S, 2.930 Å for streptavidin).
+- **Map-to-model validation is rigid-body only.** The deposited models are fitted after handedness correction (when needed) without moving atoms (map-to-model FSC<sub>0.5</sub>: 3.692 Å for 80S, 2.930 Å for streptavidin, 4.24 Å for NK1R–miniGs/q70).
 - **Single runs.** Each wall-clock number comes from one run on one machine; run-to-run variance has not been characterized.
 
 ---
@@ -106,16 +125,17 @@ Full release history is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Zero-prior blind 80S reconstruction (EMPIAR-10028, 93,396 particles, C1, Figure 1).** Starting from white noise and unaligned compact spectra (`prior_pose = False`, `prior_translation = False`, `external_reference = False`) on a single RX 9070 XT (16 GB, `PyTorch 2.9.1+rocm7.13.0`), the pipeline Stage 0 → Phase 1 → Phase 2 → Phase 3 (`128³ → 192³ → 360³`) → 1D `CtfRefine` → PostProcess finishes in 2,873.5 s (47 min 53 s) with 4.08 GiB peak allocated VRAM. It reaches 3.119 Å ($\mathrm{FSC}_{\mathrm{true},0.143}$; 3.649 Å unmasked; $B = -119.4\text{ Å}^2$). Rigidly fitted to deposited `3J79 + 3J7A` (193,380 heavy atoms, none moved), the map-to-model FSC<sub>0.5</sub> is 3.692 Å (CC<sub>mask</sub> = 0.6625) and the median local CC is 0.768 across 774 aromatic residues. Stage 0 (`2D Class`) takes 1,301.5 s (45.3% of wall-clock) and is the main runtime target for the next release.
 - **Small protein with synthetic 4 px jitter (EMPIAR-10335, 52 kDa streptavidin, 11,402 particles, D2, Figure 2).** On the deposited stack, re-centred with the deposited origins and then shifted by 3.5–4.5 px in random directions (shifts not given to the fitting), Phase 1 (108.5 s) → Phase 2 (242.9 s) → Phase 3 (97.2 s) take 448.7 s (7 min 29 s). Resolution is 2.64 Å (128-replicate robust $\mathrm{FSC}_{\mathrm{true},0.143}$ at native `128³`; 2.59 Å single-mask, MC95 2.585–2.641 Å) and 2.65 Å at `1.5×` `192³ → 128³` (MC95 2.647–2.651 Å). Rigid fitting to PDB `6J6K` gives `CC_mask = 0.807` and a median local CC of 0.847 across all 56 aromatic residues (ring mean 9.95σ); map-to-model FSC<sub>0.5</sub> is 2.930 Å.
+- **Zero-prior blind Class A GPCR membrane complex (EMPIAR-10786, NK1R–miniGs/q70–Gβγ–Nb35, 59,926 particles, C1, Figure 3).** On unaligned full-stack spectra inside an `LMNG/GDN/CHS` detergent micelle, the pipeline runs Stage 0 → Phase 1 (`C1` white noise) → Phase 2 (`r_recon > r_align` + per-half independent soft masks) → Phase 3 (`128³ → 192³ → 320³` with GPU Rank-5 annular micelle deflation $\Pi_n$, per-half independent soft masks, and 1D gold-standard `FSC_true(r)` Wiener filtering) → 1D `CtfRefine` → PostProcess in 2,072.9 s pure compute (34 min 33 s; 35 min 01 s including 28.1 s Stage 0 + Phase 1 hand-over) with 3.77 GiB peak allocated VRAM. The locked final `320³` half-maps reach **3.584 Å** ($\mathrm{FSC}_{\mathrm{true},0.143}$; 4.163 Å unmasked; $B = -67.6\text{ Å}^2$), within 0.18 Å of the 3.401 Å single-pass Oracle ceiling under the same mask. It matches `EMD-24572` with the same hand (`CC_mask = 0.848`, cross-FSC<sub>0.5</sub> = 3.56 Å); rigid fitting to `PDB 7RMI` (7,205 heavy atoms, 0 moved) yields `CC_mask = 0.624`, map-to-model FSC<sub>0.5</sub> = 4.24 Å (98.0% heavy atoms in positive density; Switch II / α2 `Trp234 / Phe238 / Phe246` local CC 0.76–0.80).
 - **Stage 0 for small proteins (open).** We have designed a three-stage cross-protein preprocessing scheme: blind 2D selection → `C1` noise-initialized preliminary 3D using a 25-local + 24-global hybrid quadrature → fixed-projection re-search of the full stack, with integer detector coordinates to remove `D=96` single-precision grid drift. Its modules are kept in `triton_cryoem/legacy/` until they are validated on more than one protein.
 - **Documentation.** [Mathematical Implementation of the Active Operators](docs/V023_ACTIVE_OPERATORS.md) covers eight operations, their equations, code entry points and benchmarks; see also the [notation index](docs/V023_OPERATOR_NOTATION.md).
 
 ### `v0.2.1` — Zero-prior `Ab-Initio`, Polar-Ring 1D FFT and 2D multi-GPU operators
 
-![Figure 3 — TritonCryoEM v0.2.1 Zero-Prior Ab-Initio 80S Reconstruction & Native 2D Multi-GPU Sharding](figures/v020/fig_v021_abinitio_and_multigpu.png)
-<p align="center"><sub><em>Figure 3 — TritonCryoEM v0.2.1: zero-prior ab-initio 80S ribosome reconstruction from white noise on a single RX 9070 XT (4,096 particles, 3.05° median pose error, 0.44 GiB peak VRAM) and 2D (Particle × Pose) multi-GPU sharding.</em></sub></p>
+![Figure 4 — TritonCryoEM v0.2.1 Zero-Prior Ab-Initio 80S Reconstruction & Native 2D Multi-GPU Sharding](figures/v020/fig_v021_abinitio_and_multigpu.png)
+<p align="center"><sub><em>Figure 4 — TritonCryoEM v0.2.1: zero-prior ab-initio 80S ribosome reconstruction from white noise on a single RX 9070 XT (4,096 particles, 3.05° median pose error, 0.44 GiB peak VRAM) and 2D (Particle × Pose) multi-GPU sharding.</em></sub></p>
 
-![Figure 4 — SO(3)/SO(2) Polar-Ring 1D FFT & Flash-Decoding WMMA Scorer on 39.8 kDa PKA (PDB 1ATP)](figures/v020/fig_polar_ring_scaling_and_kl.png)
-<p align="center"><sub><em>Figure 4 — SO(3)/SO(2) Polar-Ring 1D FFT and two-level Flash-Decoding WMMA scorer on 39.8 kDa PKA (PDB 1ATP, D=256, 2.51 Å): asymptotic pure-scoring time 26.3× lower than our equal-accuracy hipBLASLt Cartesian GEMM implementation, and a 0.914 GB resident template bank at V=16,384.</em></sub></p>
+![Figure 5 — SO(3)/SO(2) Polar-Ring 1D FFT & Flash-Decoding WMMA Scorer on 39.8 kDa PKA (PDB 1ATP)](figures/v020/fig_polar_ring_scaling_and_kl.png)
+<p align="center"><sub><em>Figure 5 — SO(3)/SO(2) Polar-Ring 1D FFT and two-level Flash-Decoding WMMA scorer on 39.8 kDa PKA (PDB 1ATP, D=256, 2.51 Å): asymptotic pure-scoring time 26.3× lower than our equal-accuracy hipBLASLt Cartesian GEMM implementation, and a 0.914 GB resident template bank at V=16,384.</em></sub></p>
 
 - **`--mode abinitio`:** builds an 80S initial volume from white noise (`64³ → 128³` Fourier SGD, 19.26 min, 0.44 GiB VRAM on RX 9070 XT) with a 3.05° median pose error on 4,096 EMPIAR-10028 particles (89.1%–92.0% below 12°).
 - **`PolarRingScorer` and Dual Brick-CSR builder (`polar_ring_fft.py`, `polar_template_builder.py`):** factors out $\alpha \in SO(2)$ while keeping the full `0..2L` astigmatic CTF harmonics. Across 8 `(N, V)` points (`N ∈ {256, 1000} × V ∈ {256, 1024, 4096, 16384}`, $Q=3$, PDB 1ATP), pure scoring costs 52.3 ns per (particle · view) (14.68 GPose·ptcl/s, $R^2 = 0.997$). The baseline is our own equal-accuracy `hipBLASLt` Cartesian implementation (`A=128 FP16`, 1,377.3 ns), which is 26.3× slower asymptotically. At $V = 16,384$ the resident bank takes 0.914 GB (FP16), compared with 153.6–307.2 GB for an unchunked Cartesian bank. The adjoint Dual Brick-CSR builder (no VGPR spills) builds all 16,384 views in 0.557 s (`cubic`, 401 ms core) or 0.329 s (`linear`, 160 ms core), down from 2.71 s.
@@ -123,8 +143,8 @@ Full release history is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ### `v0.2.0` — Local `Refine3D`, `CtfRefine`, micelle suppression and 32 GB streaming
 
-![Figure 5 — TritonCryoEM v0.2.0 Cryo-EM Refinement & Membrane Workflow](figures/v020/fig_v020_refinement_workflow.png)
-<p align="center"><sub><em>Figure 5 — TritonCryoEM v0.2.0 workflow: multi-scale local Refine3D and per-particle CtfRefine, detergent-micelle suppression for membrane proteins, in-VRAM FP64 streaming on a 32 GB-RAM desktop, and RELION 4/5 integration.</em></sub></p>
+![Figure 6 — TritonCryoEM v0.2.0 Cryo-EM Refinement & Membrane Workflow](figures/v020/fig_v020_refinement_workflow.png)
+<p align="center"><sub><em>Figure 6 — TritonCryoEM v0.2.0 workflow: multi-scale local Refine3D and per-particle CtfRefine, detergent-micelle suppression for membrane proteins, in-VRAM FP64 streaming on a 32 GB-RAM desktop, and RELION 4/5 integration.</em></sub></p>
 
 - On a `16 GB RX 9070 XT + 32 GB DDR4` desktop, local search with `0.32°` Bayesian `Top-K` weights plus 1D defocus refinement reaches 3.125 Å half-map $\mathrm{FSC}_{0.143}$ on EMPIAR-10028 from deposited consensus poses, and 3.260 Å (0.58° median pose agreement) from poses perturbed by 12.0° and 3.5 px (`128³ → 192³ → 360³`).
 - Annular micelle subtraction plus whitening to ~4.5 Å reaches 3.712 Å on NK1R–miniGs/q70 (EMPIAR-10786).
@@ -136,11 +156,11 @@ Full release history is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Experimental Cryo-EM Benchmarks (80S Ribosome, 52 kDa Streptavidin & Class A GPCR)
 
-![Figure 6 — EMPIAR-10028 80S Ribosome Consensus-Init Local Refine3D (3.125 Å) & 12° Perturbation Recovery (3.260 Å)](figures/v020/fig_v020_ribosome_10028_closed_loop.png)
-<p align="center"><sub><em>Figure 6 — EMPIAR-10028 80S Ribosome: local Refine3D from deposited consensus poses (3.125 Å) and 6-stage recovery from 12.0° / 3.5 px perturbed consensus poses (3.260 Å).</em></sub></p>
+![Figure 7 — EMPIAR-10028 80S Ribosome Consensus-Init Local Refine3D (3.125 Å) & 12° Perturbation Recovery (3.260 Å)](figures/v020/fig_v020_ribosome_10028_closed_loop.png)
+<p align="center"><sub><em>Figure 7 — EMPIAR-10028 80S Ribosome: local Refine3D from deposited consensus poses (3.125 Å) and 6-stage recovery from 12.0° / 3.5 px perturbed consensus poses (3.260 Å).</em></sub></p>
 
-![Figure 7 — EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å) & Micelle Suppression](figures/v020/fig_v020_gpcr_10786_membrane.png)
-<p align="center"><sub><em>Figure 7 — EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å) & Micelle Suppression.</em></sub></p>
+![Figure 8 — EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å) & Micelle Suppression](figures/v020/fig_v020_gpcr_10786_membrane.png)
+<p align="center"><sub><em>Figure 8 — EMPIAR-10786 Class A GPCR Membrane Complex Reconstruction (3.712 Å) & Micelle Suppression.</em></sub></p>
 
 All resolutions below are gold-standard half-map $\mathrm{FSC}_{0.143}$ with high-resolution phase-randomization mask correction (Chen et al., 2013; RELION `PostProcess` convention):
 
@@ -148,15 +168,17 @@ All resolutions below are gold-standard half-map $\mathrm{FSC}_{0.143}$ with hig
 |---|---|---|---:|---:|---|
 | **EMPIAR-10028 (`v0.2.3`)** | *P. falciparum* 80S ribosome (3.2 MDa) | `C1` | 93,396 | **3.12 Å** (`3.119 Å`) | Zero-prior white noise + unaligned spectra → full pipeline (47 min 53 s, 1× RX 9070 XT); rigid `3J79+3J7A` fit, map-to-model FSC<sub>0.5</sub> 3.69 Å |
 | **EMPIAR-10335 (`v0.2.3`)** | Streptavidin tetramer (52 kDa) | `D2` | 11,402 | **2.64 Å / 2.65 Å** | Deposited stack re-centred with deposited origins + synthetic 3.5–4.5 px jitter → P1 (`Q49` + auto `D2`) → P2 (`S²`) → P3 (`1.5×`); 7 min 29 s; rigid `6J6K` `CC_mask = 0.807`, map-to-model FSC<sub>0.5</sub> 2.93 Å |
+| **EMPIAR-10786 (`v0.2.3`)** | Class A GPCR NK1R–miniGs/q70 (~135 kDa, LMNG/GDN/CHS micelle) | `C1` | 59,926 | **3.58 Å** (`3.584 Å`) | Zero-prior white noise + unaligned spectra → full blind pipeline (Rank-5 $\Pi_n$ + per-half masks + 1D Wiener; 34 min 33 s compute / 35 min 01 s w/ hand-over, 3.77 GiB); `EMD-24572` `CC_mask = 0.848`, rigid `7RMI` map-to-model FSC<sub>0.5</sub> 4.24 Å |
 | **EMPIAR-10028 (`v0.2.0`)** | *P. falciparum* 80S ribosome (3.2 MDa) | `C1` | 93,396 | **3.125 Å** | Deposited consensus poses → local Refine3D (0.32° + CtfRefine) |
 | **EMPIAR-10028 (`v0.2.0`)** | *P. falciparum* 80S ribosome (3.2 MDa) | `C1` | 93,396 | **3.260 Å** | Consensus poses + 12.0° / 3.5 px perturbation → 6-stage Refine3D |
 | **EMPIAR-10786 (`v0.2.0`)** | Class A GPCR NK1R–miniGs/q70 (~135 kDa, LMNG/GDN/CHS micelle) | `C1` | 24,000 | **3.712 Å** | Deposited poses → native 320³ 3D reconstruction |
 
 > [!NOTE]
-> **Why the 80S numbers differ.** The rows above and Figure 8 below are different experiments on the same dataset. 3.12 Å is the zero-prior run (`v0.2.3`). 3.125 Å is local refinement from deposited poses at `1.0×` (`v0.2.0`), and 3.139 Å is the same refinement reconstructed at `1.5×` (`540³`); the deposited map and validation reports use the 3.139 Å map. 3.35 Å (Figure 8, half-map FSC<sub>0.143</sub> 3.351 Å after automatic masking and phase-randomization correction) is a single backprojection with the deposited consensus poses and shifts held fixed, without iterative pose or CTF refinement. Figure 8 uses 93,650 particles; later runs use a compact cache that keeps 93,396 (46,705 + 46,691). Both data-preparation scripts skip failed downloads, out-of-range slices and particles with non-finite values or |pixel| ≥ 10⁴, but no per-stack record of the two runs survives, so the source of the 254-particle difference cannot be determined.
+> **Why the 80S numbers differ.** The rows above and Figure 9 below are different experiments on the same dataset. 3.12 Å is the zero-prior run (`v0.2.3`). 3.125 Å is local refinement from deposited poses at `1.0×` (`v0.2.0`), and 3.139 Å is the same refinement reconstructed at `1.5×` (`540³`); the deposited map and validation reports use the 3.139 Å map. 3.35 Å (Figure 9, half-map FSC<sub>0.143</sub> 3.351 Å after automatic masking and phase-randomization correction) is a single backprojection with the deposited consensus poses and shifts held fixed, without iterative pose or CTF refinement. Figure 9 uses 93,650 particles; later runs use a compact cache that keeps 93,396 (46,705 + 46,691). Both data-preparation scripts skip failed downloads, out-of-range slices and particles with non-finite values or |pixel| ≥ 10⁴, but no per-stack record of the two runs survives, so the source of the 254-particle difference cannot be determined.
 
 - **Zero-prior `v0.2.3` 80S breakdown (47 min 53 s, 4.08 GiB peak VRAM, 1× RX 9070 XT):** Stage 0 (`2D Class`, half 1 + half 2) 1,301.5 s (45.3%) → Phase 1 (`C1` white noise, `D=128`) 277.6 s (9.7%) → Phase 2 (global Polar-Ring E+M) 448.8 s (15.6%) → Phase 3 (`local_1..6`, `128³ → 192³ → 360³`) 627.3 s (21.8%) → final polish + 1D `CtfRefine` + PostProcess 218.2 s (7.6%); total 2,873.5 s.
 - **`v0.2.3` EMPIAR-10335 ablation (synthetic 4 px jitter, 7 min 29 s P1+P2+P3, 1× RX 9070 XT):** the factorized Q49 conditional E-step and automatic `D2` fundamental-domain switching cut Phase 1 from 330.9 s → 181.2 s → 108.5 s (1.96 GiB). The soft $S_{\mathrm{mean}}$ prior, `S²` fundamental domain, 4-quadrant/real-FFT scoring and 4-peak sharing cut Phase 2 from 565.9 s → 242.9 s (robust 2.70 Å). Phase 3 takes 97.2 s (1.13 GiB) and reaches 2.64 Å (native `128³`) and 2.65 Å (`1.5×`), the same as the zero-jitter control with known centres (P2 56.8 s, P3 102.4 s). The full diagnostic record is in [`docs/V023_ACTIVE_OPERATORS.md`](docs/V023_ACTIVE_OPERATORS.md).
+- **Zero-prior `v0.2.3` Class A GPCR breakdown (34 min 33 s pure compute / 35 min 01 s w/ hand-over, 3.77 GiB peak VRAM, 1× RX 9070 XT):** Stage 0 (`2D Class`, half 1 + half 2) 711.3 s (34.3%) → Phase 1 (`C1` white noise, `D=128`) 146.6 s (7.1%) → Phase 2 (global Polar-Ring `1024 → 8192`) 256.1 s (12.4%) → Phase 3 (`local_1..5`, `128³ → 192³ → 320³`, Rank-5 $\Pi_n$) 846.8 s (40.8%) → 1D `CtfRefine` + `polished` + PostProcess 112.1 s (5.4%); pure compute sum 2,072.9 s.
 - **`v0.2.0` starting conditions:** Part A refines locally from deposited EMPIAR-10028 consensus poses (3.125 Å; 3.139 Å at $1.5\times$, `540³`). Part B first adds 12.00° and 3.5 px pose noise, then recovers 0.58° median agreement (3.260 Å) over 6 independent-half-set stages (`128³ → 192³ → 360³`).
 
 ### E + M GPU Runtime & End-to-End Wall-Clock
@@ -182,8 +204,8 @@ All resolutions below are gold-standard half-map $\mathrm{FSC}_{0.143}$ with hig
 
 ### Deposited 3D Density Maps & wwPDB OneDep Validation ([`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511))
 
-![Figure 8 — Full 93,650-Particle EMPIAR-10028 80S Ribosome Map, Atomic Fit & Guinier Sharpening](figures/fig4_full94k_80S_atomic_fit_and_guinier.png)
-<p align="center"><sub><em>Figure 8 — Full 93,650-particle single-pass 80S ribosome reconstruction with fixed deposited poses (3.35 Å; 21.62 s = separately timed E-step at M = 64, 0.85 s, plus M-step, 20.77 s; GPU time only, not wall-clock), rRNA / side-chain density fit, and automatic Guinier sharpening.</em></sub></p>
+![Figure 9 — Full 93,650-Particle EMPIAR-10028 80S Ribosome Map, Atomic Fit & Guinier Sharpening](figures/fig4_full94k_80S_atomic_fit_and_guinier.png)
+<p align="center"><sub><em>Figure 9 — Full 93,650-particle single-pass 80S ribosome reconstruction with fixed deposited poses (3.35 Å; 21.62 s = separately timed E-step at M = 64, 0.85 s, plus M-step, 20.77 s; GPU time only, not wall-clock), rRNA / side-chain density fit, and automatic Guinier sharpening.</em></sub></p>
 
 Maps, half-maps, masks, `Coot 1.3.3` protein-relaxed coordinates (rRNA and ions not moved; 0.19 Å median protein shift), and wwPDB OneDep validation PDFs (`3J79` 60S + `3J7A` 40S) are at [`10.5281/zenodo.25140511`](https://doi.org/10.5281/zenodo.25140511) ([Release 1 `25140512`](https://zenodo.org/records/25140512)):
 
@@ -240,11 +262,11 @@ RELION then calls `triton-cryoem-relion <run_itXXX_halfY_classZZZ_external_recon
 
 ## Core GPU Operator Architecture
 
-![Figure 9 — System Architecture & D=192 80S Ribosome Validation](figures/fig1_overview_and_80S_ribosome.png)
-<p align="center"><sub><em>Figure 9 — Cross-vendor Triton operator pipeline and D=192 EMPIAR-10028 80S ribosome half-map reconstruction.</em></sub></p>
+![Figure 10 — System Architecture & D=192 80S Ribosome Validation](figures/fig1_overview_and_80S_ribosome.png)
+<p align="center"><sub><em>Figure 10 — Cross-vendor Triton operator pipeline and D=192 EMPIAR-10028 80S ribosome half-map reconstruction.</em></sub></p>
 
-![Figure 10 — Conventional 4D Slice Broadcast & Atomic Scatter vs. TritonCryoEM Compact Shared Slices & Lock-Free CSR Gather](figures/fig_workflow_comparison.png)
-<p align="center"><sub><em>Figure 10 — Operator comparison: unfused [N, M, D, D//2+1] 4D slice broadcast and DC-core atomicAdd serialization vs. TritonCryoEM compact masked slice packing + tiled E-step and lock-free plane-to-brick CSR gather M-step.</em></sub></p>
+![Figure 11 — Conventional 4D Slice Broadcast & Atomic Scatter vs. TritonCryoEM Compact Shared Slices & Lock-Free CSR Gather](figures/fig_workflow_comparison.png)
+<p align="center"><sub><em>Figure 11 — Operator comparison: unfused [N, M, D, D//2+1] 4D slice broadcast and DC-core atomicAdd serialization vs. TritonCryoEM compact masked slice packing + tiled E-step and lock-free plane-to-brick CSR gather M-step.</em></sub></p>
 
 Unfused PyTorch cryo-EM loops (`PyTorch` + `C++/CUDA` projectors) allocate a `[N, M, D, D//2+1]` 4D slice buffer during the E-step (25.16 GiB at $D=320, N=1,024, M=64$) and serialize on `atomicAdd` writes at the DC origin (`k = 0`) during M-step scatter.
 
@@ -267,11 +289,11 @@ Measured from the same Python kernel source via [`cryo_bench_harness.py`](cryo_b
 
 *How to read the table: each cell is `E-step / M-step` time in ms. `Tesla T4 C++ Base` is chunked PyTorch + `torch-projectors` CUDA C++ on the same T4. `cu128 | cu132` gives two RTX 5090 runs with PyTorch built for CUDA 12.8 and CUDA 13.2. For RTX 4080, `[V1]` in brackets is the M-step time of the older atomic-scatter kernel (`triton_mstep_backproject_v1`) next to the V2 CSR-gather time. Raw JSONs are in [`benchmarks/results/`](benchmarks/results/).* V2 CSR gather beats V1 atomic scatter for $D \ge 192$ on RTX 4090 and RTX 5090 (`cu132`), with 13.01 ms combined $320^3$ E+M under CUDA Graph on RTX 5090. At $D=192$, an RX 9070 XT delivers 1.79× higher operator throughput per \$1,000 than an RTX 4090 (137.4 vs 76.9 iterations/s per \$1,000; normalized by US launch MSRP, \$599 on 2025-03-06 vs \$1,599 on 2022-10-12, excluding host-system costs), and a Radeon 780M laptop iGPU (< 2 GiB shared RAM) is 3.16×–3.63× faster than the T4 C++ baseline.
 
-![Figure 11 — Cross-Vendor Bridge & Roofline](figures/fig2_cross_vendor_bridge_and_roofline.png)
-<p align="center"><sub><em>Figure 11 — Cross-vendor GPU throughput bridge, memory-bandwidth scaling, and throughput per \$1,000 hardware cost.</em></sub></p>
+![Figure 12 — Cross-Vendor Bridge & Roofline](figures/fig2_cross_vendor_bridge_and_roofline.png)
+<p align="center"><sub><em>Figure 12 — Cross-vendor GPU throughput bridge, memory-bandwidth scaling, and throughput per \$1,000 hardware cost.</em></sub></p>
 
-![Figure 12 — Infinity Cache Phase Transition & Working VRAM Compression](figures/fig3_infinity_cache_phase_transition.png)
-<p align="center"><sub><em>Figure 12 — Last-level cache capacity scaling across 5 cache tiers and 98.1% E-step working VRAM compression.</em></sub></p>
+![Figure 13 — Infinity Cache Phase Transition & Working VRAM Compression](figures/fig3_infinity_cache_phase_transition.png)
+<p align="center"><sub><em>Figure 13 — Last-level cache capacity scaling across 5 cache tiers and 98.1% E-step working VRAM compression.</em></sub></p>
 
 ---
 
@@ -308,7 +330,7 @@ On a fixed-pose 2,947-particle EMPIAR-10028 gridding comparison (`E = 0`), $1.5\
 
 | OS | GPU | PyTorch | Notes |
 |---|---|---|---|
-| Windows 11 (native ROCm 7.13.0) | RX 9070 XT (`gfx1201`) | `2.9.1+rocm7.13.0`, `triton-windows 3.9.0.post30`, Python 3.12.16 | Full reconstructions in Figures 1–2 |
+| Windows 11 (native ROCm 7.13.0) | RX 9070 XT (`gfx1201`) | `2.9.1+rocm7.13.0`, `triton-windows 3.9.0.post30`, Python 3.12.16 | Full reconstructions in Figures 1–3 |
 | WSL2 | RX 9070 XT (`gfx1201`) | `2.13.0a0+rocm7.13.0a20260416` | Operator matrix |
 | Linux | Tesla T4 | `2.15.0+cu132` | Operator matrix |
 | Linux | RTX 4060 Ti | `2.8.0+cu128` | Operator matrix |
@@ -318,7 +340,7 @@ On a fixed-pose 2,947-particle EMPIAR-10028 gridding comparison (`E = 0`), $1.5\
 | Linux | Instinct MI50 (`gfx906`; driver reports Radeon Pro VII) | `2.9.1+rocm6.3` | Operator matrix |
 | not recorded | Radeon 780M (`gfx1103`) | `2.14.0+rocm10.1.0`, Triton 3.8.0 | Operator matrix |
 
-The Linux end-to-end runtimes of the two tutorials have not been measured separately.
+The Linux end-to-end runtimes of the three tutorials have not been measured separately.
 
 ### Option A — NVIDIA CUDA (`sm_75` Turing through `sm_120` Blackwell)
 ```bash
@@ -457,6 +479,7 @@ triton-cryoem/
 ├── docs/                                # Tutorials, active operator report, workflow guides & roadmaps
 │   ├── EMPIAR_10028.md / _ZH.md         # Step-by-step reproduction of Figure 1
 │   ├── EMPIAR_10335.md / _ZH.md         # Step-by-step reproduction of Figure 2
+│   ├── EMPIAR_10786.md / _ZH.md         # Step-by-step reproduction of Figure 3 (Class A GPCR)
 │   ├── V023_ACTIVE_OPERATORS.md / _ZH.md # Mathematical Implementation of the Active Operators
 │   ├── OPERATOR_SELECTION_GUIDE*.md     # Step-by-step operator recipes for large, small & membrane targets
 │   ├── ROADMAP.md / ROADMAP_ZH.md       # Release-by-release milestones (`v0.1.x` -> `v0.2.3` -> `v0.3.0`)
