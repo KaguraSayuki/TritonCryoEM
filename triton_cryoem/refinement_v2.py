@@ -45,6 +45,7 @@ from ._kernels_impl import (
 
 
 
+from ._refinement_common import select_posterior_topk, reconstruct_whitened_wiener
 from ._refinement_accum import (
     InVRAMAccumulator,
     _twosum_accum_kernel,
@@ -465,65 +466,6 @@ def triton_refine_defocus_1d(
 # =============================================================================
 # 5. Posterior Integration (99.9% Mass Retention) & Whitened Soft CSR M-Step
 # =============================================================================
-def select_posterior_topk(
-    d_scores: torch.Tensor,
-    log_prior_rot: torch.Tensor,
-    mass_target: float = 0.999,
-    max_rot_keep: int = 8,
-    log_prior_shift: torch.Tensor | None = None,
-    enforce_mass_target: bool = True,
-) -> dict[str, torch.Tensor]:
-    """Compute exact discrete posterior `p_{njq}` (`SPEC §2.1 & §2.7`), aggregate shift mixtures
-    per rotation (`SPEC §2.8`), and dynamically expand `k_rot` up to `M_rot` when needed so
-    pre-renormalization retained posterior mass genuinely satisfies `>= mass_target`."""
-    N_b, M_rot, M_shift = d_scores.shape
-    ell = -0.5 * d_scores + log_prior_rot[None, :, None]  # [N_b, M_rot, M_shift]
-    if log_prior_shift is not None:
-        ell = ell + log_prior_shift[None, None, :]
-    ell_flat = ell.reshape(N_b, M_rot * M_shift)
-    lse = torch.logsumexp(ell_flat, dim=-1, keepdim=True)
-    p_flat = torch.exp(ell_flat - lse)
-    p_njq = p_flat.reshape(N_b, M_rot, M_shift)
-
-    # Best MAP state (for next-iteration cone center proposal!)
-    best_flat = torch.argmax(ell_flat, dim=-1)
-    best_j = best_flat // M_shift
-    best_q = best_flat % M_shift
-
-    # Marginal rotation probability rho_{nj} = sum_q p_{njq}
-    rho_nj = p_njq.sum(dim=-1)  # [N_b, M_rot]
-    k_rot = min(max(1, max_rot_keep), M_rot)
-    while True:
-        rho_top, j_top = torch.topk(rho_nj, k=k_rot, dim=-1, largest=True, sorted=True)
-        cum_mass = torch.cumsum(rho_top, dim=-1)
-        prev_mass = torch.cat(
-            [torch.zeros((N_b, 1), device=d_scores.device, dtype=rho_top.dtype), cum_mass[:, :-1]],
-            dim=-1,
-        )
-        active_rot = (prev_mass < mass_target) & (rho_top > 0.0)
-        active_rot[:, 0] = True
-        raw_retained_mass = (rho_top * active_rot.to(rho_top.dtype)).sum(dim=-1)
-        if (not enforce_mass_target) or k_rot >= M_rot or bool((raw_retained_mass >= mass_target - 1e-7).all()):
-            break
-        k_rot = min(k_rot * 2, M_rot)
-
-    # Gather shift probabilities for the retained rotations: [N_b, k_rot, M_shift]
-    j_exp = j_top.unsqueeze(-1).expand(-1, -1, M_shift)
-    p_top_q = torch.gather(p_njq, dim=1, index=j_exp) * active_rot.unsqueeze(-1).to(p_njq.dtype)
-    denom_mass = p_top_q.sum(dim=(1, 2)).clamp(min=1e-12)
-    p_top_q = p_top_q / denom_mass[:, None, None]  # Consistent renormalization (SPEC §2.7 Eq. 896)
-
-    return {
-        "best_j": best_j,
-        "best_q": best_q,
-        "j_top": j_top,
-        "active_rot": active_rot,
-        "p_top_q": p_top_q,                  # [N_b, k_rot, M_shift] normalized to sum to 1 per particle
-        "rho_top": p_top_q.sum(dim=-1),      # [N_b, k_rot]
-        "retained_mass": raw_retained_mass,  # Exact pre-renormalization retained posterior mass!
-    }
-
-
 def _backproject_source_whitened_v2(
     p_grid: torch.Tensor,
     w_src_flat: torch.Tensor,
@@ -837,55 +779,3 @@ def accumulate_whitened_soft_mstep_batch(
         acc.add_batch(gn, gd)
 
     return T_total
-
-
-def reconstruct_whitened_wiener(
-    acc: InVRAMAccumulator,
-    inv_nu_shells: torch.Tensor | None = None,
-    ssnr_shells: torch.Tensor | None = None,
-    tau_floor: float = 1e-30,
-    max_shell_r: int | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Finalize persistent GPU accumulator -> `(V_fourier_c64[D,D,H], V_real_centered_f32[D,D,D])`.
-    Both `num64` and `den64` are already exact source-frequency whitened prior to trilinear gridding."""
-    D = acc.D
-    H = acc.H
-    device = acc.device
-    num64, den64 = acc.finalize_fp64()
-
-    iz = torch.arange(D, device=device, dtype=torch.float64)
-    kz = torch.where(iz < D // 2, iz, iz - D)
-    ky = kz
-    kx = torch.arange(H, device=device, dtype=torch.float64)
-    zz, yy, xx = torch.meshgrid(kz, ky, kx, indexing="ij")
-    rad = torch.sqrt(xx * xx + yy * yy + zz * zz)
-    n_shells = int(ssnr_shells.numel()) if ssnr_shells is not None else (D // 2 + 2)
-    sh = torch.round(rad).to(torch.long).clamp(0, n_shells - 1)
-
-    if ssnr_shells is not None:
-        ssnr_3d = ssnr_shells.to(device=device, dtype=torch.float64)[sh].clamp(min=1e-6)
-        mult = torch.full((H,), 2.0, dtype=torch.float64, device=device)
-        mult[0] = 1.0
-        if D % 2 == 0:
-            mult[-1] = 1.0
-        m3d = mult[None, None, :].expand(D, D, H)
-        supported = den64 > 0
-        shell_den_mean = torch.zeros((n_shells,), dtype=torch.float64, device=device)
-        shell_counts = torch.zeros((n_shells,), dtype=torch.float64, device=device)
-        shell_den_mean.scatter_add_(0, sh[supported], (den64 * m3d)[supported])
-        shell_counts.scatter_add_(0, sh[supported], m3d[supported])
-        d_bar = (shell_den_mean / shell_counts.clamp(min=1.0)).clamp(min=tau_floor)
-        lam_3d = (d_bar[sh] / ssnr_3d).clamp(min=1e-6 * d_bar[sh])
-    else:
-        med_den = float(torch.median(den64[den64 > 0]).item()) if bool((den64 > 0).any()) else 1.0
-        lam_3d = torch.full_like(den64, max(tau_floor, 0.02 * med_den))
-
-    v_f64 = torch.where(den64 > 0, num64 / (den64 + lam_3d), torch.zeros_like(num64))
-    if max_shell_r is not None:
-        taper = torch.clamp((float(max_shell_r + 2) - rad) / 3.0, 0.0, 1.0)
-        taper = 0.5 - 0.5 * torch.cos(math.pi * taper)
-        v_f64 = v_f64 * taper
-
-    v_c64 = v_f64.to(torch.complex64).contiguous()
-    v_real = torch.fft.fftshift(torch.fft.irfftn(v_c64, s=(D, D, D), dim=(0, 1, 2)), dim=(0, 1, 2)).contiguous()
-    return v_c64, v_real

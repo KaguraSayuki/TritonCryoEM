@@ -35,13 +35,12 @@ from triton_cryoem import (
     triton_project_v2,
     triton_refine_defocus_1d,
 )
-from triton_cryoem_kernels import _ctf_at, _prepare_ctf
-from triton_cryoem.refinement_v2 import _shift_mixture_sources
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or HIP")
 @pytest.mark.parametrize("n_shifts,n_freq", [(1, 65), (25, 2051), (49, 129)])
 def test_fused_shift_mixture_matches_independent_complex_reference(n_shifts, n_freq):
+    from triton_cryoem.refinement_v2 import _shift_mixture_sources
     """Check phase sign, conditional weights, repeated gathers, and strided tails."""
     device = torch.device("cuda")
     generator = torch.Generator(device=device).manual_seed(20261213)
@@ -179,9 +178,15 @@ def test_octahedral_group_closure_and_proper_rotations():
         assert len(seen) == 24
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
-def test_twosum_in_vram_adversarial_precision():
-    device = torch.device("cuda")
+_gpu_devices = [
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/HIP required")),
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Apple GPU required")),
+]
+
+
+@pytest.mark.parametrize("device", _gpu_devices)
+def test_twosum_in_vram_adversarial_precision(device):
+    device = torch.device(device)
     acc = InVRAMAccumulator(D=32, device=device, mode="twosum_fp32")
     big = torch.full((32, 32, 17), 1.0e8 + 0.0j, dtype=torch.complex64, device=device)
     big_d = torch.full((32, 32, 17), 1.0e8, dtype=torch.float32, device=device)
@@ -210,10 +215,10 @@ def test_twosum_in_vram_adversarial_precision():
     assert abs_err_im < 1e-5, f"TwoSum imag error too large: {abs_err_im}"
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
-def test_local_cone_estep_matches_exact_fp64_reference():
+@pytest.mark.parametrize("device", _gpu_devices)
+def test_local_cone_estep_matches_exact_fp64_reference(device):
     torch.manual_seed(42)
-    device = torch.device("cuda")
+    device = torch.device(device)
     D = 64
     D0 = 128
     r_cut = 28
@@ -248,15 +253,17 @@ def test_local_cone_estep_matches_exact_fp64_reference():
     assert scores_triton.shape == (N_b, M_rot, M_shift)
 
     # Independent reference via triton_project_v2 + exact FP64 residual
-    ctf_vals = _eval_ctf_reference_fp64(ctf, kx, ky, D0).to(torch.float64)
-    w64 = w_k.to(torch.float64)
-    y64 = Y_compact.to(torch.complex128)
+    wide = torch.device("cpu") if device.type == "mps" else device
+    kx, ky = kx.to(wide), ky.to(wide)
+    ctf_vals = _eval_ctf_reference_fp64(ctf.to(wide), kx, ky, D0).to(torch.float64)
+    w64 = w_k.to(wide).to(torch.float64)
+    y64 = Y_compact.to(wide).to(torch.complex128)
 
     max_rel = 0.0
     for n in range(N_b):
         R_n_all = torch.matmul(R_base[n : n + 1].expand(M_rot, -1, -1), Q_cone).contiguous()
         S_grid = triton_project_v2(V, R_n_all, fourier_radius_cutoff=float(r_cut), interpolation="linear")
-        S_comp = S_grid.reshape(M_rot, -1)[:, flat].to(torch.complex128)  # [M_rot, K]
+        S_comp = S_grid.reshape(M_rot, -1)[:, flat].to(wide).to(torch.complex128)  # [M_rot, K]
         for q in range(M_shift):
             sr_tot = float((S_base[n, 0] + shift_offs[q, 0]).item())
             sc_tot = float((S_base[n, 1] + shift_offs[q, 1]).item())
@@ -267,17 +274,17 @@ def test_local_cone_estep_matches_exact_fp64_reference():
             pred = S_comp * ctf_vals[n : n + 1, :] * e_neg[None, :]
             diff2 = (y64[n : n + 1, :] - pred).abs() ** 2
             ref_d = torch.sum(diff2 * w64[None, :], dim=-1)  # [M_rot]
-            got_d = scores_triton[n, :, q].to(torch.float64)
+            got_d = scores_triton[n, :, q].to(wide).to(torch.float64)
             rel = float((got_d - ref_d).abs().max().item()) / max(float(ref_d.abs().max().item()), 1e-12)
             max_rel = max(max_rel, rel)
 
     assert max_rel < 2e-5, f"Local-cone E-step deviated from exact reference: max_rel={max_rel}"
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
-def test_closed_loop_large_perturbation_pose_shift_and_defocus_recovery():
+@pytest.mark.parametrize("device", _gpu_devices)
+def test_closed_loop_large_perturbation_pose_shift_and_defocus_recovery(device):
     torch.manual_seed(7)
-    device = torch.device("cuda")
+    device = torch.device(device)
     D = 48
     r_max = 21
     V_gt = _make_chiral_volume(D, device)
@@ -296,7 +303,7 @@ def test_closed_loop_large_perturbation_pose_shift_and_defocus_recovery():
     # Synthesize noisy shifted astigmatic-CTF particle observations
     S_clean = triton_project_v2(V_gt, R_true, fourier_radius_cutoff=float(r_max), shifts=S_true, interpolation="linear")
     S_comp = S_clean.reshape(N, -1)[:, flat_all]
-    ctf_v = _eval_ctf_reference_fp64(ctf_true, kx_all, ky_all, D)
+    ctf_v = _eval_ctf_reference_fp64(ctf_true.cpu(), kx_all.cpu(), ky_all.cpu(), D).to(device)
     noise_std = 0.08 * float(S_comp.abs().mean().item())
     noise = (torch.randn_like(S_comp) * noise_std).to(torch.complex64)
     Y_obs_all = (S_comp * ctf_v + noise).contiguous()
@@ -317,13 +324,13 @@ def test_closed_loop_large_perturbation_pose_shift_and_defocus_recovery():
     def gauge_aligned_median_deg_err(R_e, R_t):
         # Blind 3D reconstruction without an external reference is determined up to a global SO(3) frame G:
         # V'(q) = V(G^T q) <=> R_n' = G @ R_n. Remove the single global 3x3 rotation G via Kabsch SVD.
-        M = torch.bmm(R_e, R_t.transpose(1, 2)).sum(dim=0).to(torch.float64)
+        M = torch.bmm(R_e, R_t.transpose(1, 2)).sum(dim=0).cpu().double()
         U, _, Vh = torch.linalg.svd(M)
         G = U @ Vh
         if torch.linalg.det(G) < 0:
             U[:, -1] *= -1.0
             G = U @ Vh
-        R_al = torch.matmul(G.to(torch.float32).T.unsqueeze(0), R_e)
+        R_al = torch.matmul(G.float().to(device).T.unsqueeze(0), R_e)
         return median_deg_err(R_al, R_t)
 
     err0 = gauge_aligned_median_deg_err(R_est, R_true)
@@ -430,4 +437,5 @@ def test_closed_loop_large_perturbation_pose_shift_and_defocus_recovery():
     df_scores = triton_refine_defocus_1d(V_gt, Y_obs_all, R_true, S_true, ctf_pert, ddf_grid, kx_all, ky_all, w_all, d0=D)
     best_ddf = ddf_grid[torch.argmin(df_scores, dim=-1)]
     residual_df_err = float((df_pert + best_ddf).abs().median().item())
+    print(f"{device} pose median {err0:.3f} to {err_final:.3f} deg, shift median {shift_rmse:.4f} px, defocus median {residual_df_err:.1f} A")
     assert residual_df_err <= 50.0, f"Expected <=50 A defocus recovery, got {residual_df_err:.1f} A"

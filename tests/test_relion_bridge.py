@@ -326,7 +326,8 @@ def test_abinitio_external_job_without_input_poses(tmp_path, monkeypatch):
     assert not any("halfmap" in row["_rlnPipeLineNodeTypeLabel"] for row in nodes)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Actual Triton GPU required")
+@pytest.mark.skipif(not (torch.cuda.is_available() or torch.backends.mps.is_available()),
+                    reason="GPU required")
 def test_external_job_gpu_end_to_end(tmp_path):
     path, original = make_particle_fixture(tmp_path)
     output = tmp_path / "External" / "job001"
@@ -386,7 +387,9 @@ def test_failure_marker(tmp_path):
 
 
 @pytest.mark.parametrize("padding", [1.0, 1.5, 2.0])
-def test_official_external_hook_and_normalization(tmp_path, padding):
+@pytest.mark.parametrize("device", ["cpu", pytest.param("mps", marks=pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="Apple GPU required"))])
+def test_official_external_hook_and_normalization(tmp_path, padding, device):
     n = 8
     p = int(n * padding)
     shape = (p, p, p // 2 + 1)
@@ -422,7 +425,7 @@ def test_official_external_hook_and_normalization(tmp_path, padding):
             bridge.Block("external_reconstruct_tau2", loops=[bridge.Loop(tau_columns, tau_rows)]),
         ],
     )
-    assert bridge.main([str(hook), "--device", "cpu"]) == 0
+    assert bridge.main([str(hook), "--device", device]) == 0
     volume, pixels = bridge.read_mrc(destination)
     assert volume.shape == (n, n, n)
     assert pixels[0] == pytest.approx(1.5)
@@ -455,12 +458,15 @@ def test_device_resolution_auto_explicit_and_legacy_fallback(monkeypatch):
     assert bridge.resolve_devices("cpu", "cuda:7") == (torch.device("cpu"),)
     assert bridge.resolve_devices(" cpu, cpu ", "cuda:7") == (torch.device("cpu"),) * 2
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert bridge.resolve_devices("auto", "cpu") == (torch.device("mps"),)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
     assert bridge.resolve_devices("auto", "cuda:7") == (torch.device("cpu"),)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 3)
     assert bridge.resolve_devices("auto", "cpu") == tuple(torch.device(f"cuda:{i}") for i in range(3))
 
 
-@pytest.mark.parametrize("devices", ["", ",", "cpu,", "cpu,,cpu", "meta", "not-a-device"])
+@pytest.mark.parametrize("devices", ["", ",", "cpu,", "cpu,,cpu", "meta", "not-a-device", "mps:1", "mps,mps", "mps,cpu"])
 def test_device_resolution_rejects_invalid_lists(devices):
     with pytest.raises((ValueError, RuntimeError)):
         bridge.resolve_devices(devices, "cpu")

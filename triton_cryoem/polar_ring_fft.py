@@ -15,6 +15,8 @@ import weakref
 
 import numpy as np
 import torch
+
+from ._refinement_common import fp64_device
 import torch.nn.functional as F
 
 try:
@@ -263,11 +265,12 @@ class PolarRingScorer:
     def _prepare_synthesis_basis(self):
         """Initialize angular synthesis without repacking an already built bank."""
         length = 1+2*self.grid.bandlimit
-        phase = (torch.arange(self.grid.bandlimit+1,device=self.grid.coords.device,dtype=torch.float64)[:,None]
-                 *torch.arange(self.grid.n_phi,device=self.grid.coords.device,dtype=torch.float64)[None]
+        wide = fp64_device(self.grid.coords.device)
+        phase = (torch.arange(self.grid.bandlimit+1,device=wide,dtype=torch.float64)[:,None]
+                 *torch.arange(self.grid.n_phi,device=wide,dtype=torch.float64)[None]
                  *(2*math.pi/self.grid.n_phi))
         self._synthesis_basis = torch.cat((torch.ones_like(phase[:1]),
-            2*phase[1:].cos(),-2*phase[1:].sin()),0).float().contiguous()
+            2*phase[1:].cos(),-2*phase[1:].sin()),0).float().to(self.grid.coords.device).contiguous()
         assert self._synthesis_basis.shape[0] == length
 
     @property
@@ -603,6 +606,9 @@ class PolarRingScorer:
         FFT. Both fold_energy and real_fft are passed to uncached preparation.
         The ordinary path still includes that preparation on every call.
         This inference-only helper disables autograd so earlier chunks can be freed.
+
+        MPS retains the FP64 summary on the CPU. Optional row marginals
+        stay on the input device at the input real precision.
         """
         from .distributed import PoseShardSummary, merge_pose_shard_topk_lse
         if profile_stages and not self.grid.coords.is_cuda:
@@ -672,6 +678,9 @@ class PolarRingScorer:
         g = self.grid
         n,q,v,nangles = prepared.particles,prepared.shifts,len(self.base_rotations),g.n_phi
         device = prepared.device
+        # Keep FP64 pose summaries and Philox replay together on the CPU for MPS.
+        # The projection, FFT and harmonic contractions remain on the GPU.
+        wide = fp64_device(device)
         row_lse = (torch.empty((n,q,v), device=device, dtype=torch.float64
                      if prepared.input_dtype == torch.complex128 else torch.float32)
                    if return_pose_marginals else None)
@@ -681,7 +690,7 @@ class PolarRingScorer:
                                        dtype=torch.float64 if prepared.input_dtype == torch.complex128 else torch.float32)
             if log_prior.shape not in ((q,), (n,q)) or not bool(torch.isfinite(log_prior).all()):
                 raise ValueError("shift_log_prior must be finite [Q] or [N,Q]")
-            log_prior = log_prior.expand(n,q)
+            log_prior = log_prior.expand(n,q).to(wide)
         shift_chunk_size = prepared.shift_chunk_size
         energy_harmonics,dynamic_cross = prepared.energy_harmonics,prepared.cross_harmonics
         if view_chunk_size is None:
@@ -698,9 +707,9 @@ class PolarRingScorer:
                  and q*v*nangles < 2**31)
         if n == 0:
             width = 0 if lse_only else min(topk,q*v*nangles)
-            summary = PoseShardSummary(torch.empty((0,width),device=device,dtype=torch.float64),
-                torch.empty((0,width),device=device,dtype=torch.int64),
-                torch.empty((0,),device=device,dtype=torch.float64))
+            summary = PoseShardSummary(torch.empty((0,width),device=wide,dtype=torch.float64),
+                torch.empty((0,width),device=wide,dtype=torch.int64),
+                torch.empty((0,),device=wide,dtype=torch.float64))
         else:
             summary = None
         compact_merge = fused and (math.ceil(v/view_chunk_size)*len(dynamic_cross)>1)
@@ -777,21 +786,21 @@ class PolarRingScorer:
                         row_lse=None if row_lse is None else row_lse[:,qlo:qhi,vlo:vhi])
                 else:
                     scores = torch.fft.irfft(coeff,n=nangles,dim=-1)*(2*math.pi/nangles)-.5*energy[:,None]
-                    scores = scores.double()/temperature
+                    scores = scores.to(wide).double()/temperature
                     if log_prior is not None:
                         scores += log_prior[:,qlo:qhi,None,None]
                     if row_lse is not None:
-                        row_lse[:,qlo:qhi,vlo:vhi] = scores.logsumexp(-1)
-                    ids = ((torch.arange(qlo,qhi,device=device)[:,None,None]*v
-                            +torch.arange(vlo,vhi,device=device)[None,:,None])*nangles
-                           +torch.arange(nangles,device=device)[None,None,:]).flatten()
+                        row_lse[:,qlo:qhi,vlo:vhi] = scores.logsumexp(-1).to(row_lse.dtype).to(device)
+                    ids = ((torch.arange(qlo,qhi,device=wide)[:,None,None]*v
+                            +torch.arange(vlo,vhi,device=wide)[None,:,None])*nangles
+                           +torch.arange(nangles,device=wide)[None,None,:]).flatten()
                     if lse_only:
                         local = PoseShardSummary(scores.new_empty((n,0),dtype=torch.float64),
-                            torch.empty((n,0),device=device,dtype=torch.int64),
+                            torch.empty((n,0),device=wide,dtype=torch.int64),
                             scores.flatten(1).logsumexp(1))
                     elif gumbel_seed is not None:
                         lse = scores.flatten(1).logsumexp(1)
-                        counters = torch.arange(n,device=device)[:,None]*(q*v*nangles)+ids[None,:]
+                        counters = torch.arange(n,device=wide)[:,None]*(q*v*nangles)+ids[None,:]
                         perturbed = scores.flatten(1)+_philox_gumbel(gumbel_seed,counters)
                         selected = PoseShardSummary.from_scores(perturbed,topk,global_indices=ids)
                         local = PoseShardSummary(selected.top_scores,selected.top_indices,lse)
@@ -863,7 +872,7 @@ class PolarRingScorer:
             count = min(sample_topk,q*v*nangles)
             perturbed = summary.top_scores[:,:count]
             indices = summary.top_indices[:,:count].contiguous()
-            counters = torch.arange(n,device=device,dtype=torch.int64)[:,None]*(q*v*nangles)+indices
+            counters = torch.arange(n,device=wide,dtype=torch.int64)[:,None]*(q*v*nangles)+indices
             if fused and n:
                 noise = torch.empty(indices.shape,device=device,dtype=torch.float32)
                 _polar_gumbel_replay_kernel[(triton.cdiv(indices.numel(),256),)](

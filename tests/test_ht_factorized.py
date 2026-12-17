@@ -8,7 +8,8 @@ import pytest
 import torch
 
 from benchmarks.cryoem.jitter4.conditional import D, K, Q, accumulate, operator_options, parse_fit_args
-from triton_cryoem._mstep import ht_gradient
+if torch.cuda.is_available():
+    from triton_cryoem._mstep import ht_gradient
 from triton_cryoem.ab_initio import _backproject_torch, evaluate_ctf, fourier_coordinates, super_fibonacci_so3
 
 

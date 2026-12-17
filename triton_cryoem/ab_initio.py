@@ -82,7 +82,7 @@ def preconditioned_sgd_update(volume, gradient, diagonal, velocity, *, learning_
     return volume-learning_rate*v,v
 
 
-def _backproject_torch(residual, C, rotations, coords, D):
+def _backproject_torch(residual, C, rotations, coords, D, *, out=None):
     """Real-Hilbert half-space adjoint and interpolation row-sum normal."""
     device,H = residual.device,D//2+1
     k = coords.to(dtype=C.dtype)
@@ -93,8 +93,13 @@ def _backproject_torch(residual, C, rotations, coords, D):
     source = residual*C
     source = torch.where(flip,source.conj(),source)
     beta = _beta(coords)[None].expand_as(C)
-    num = torch.zeros(D*D*H,dtype=residual.dtype,device=device)
-    den = torch.zeros(D*D*H,dtype=C.dtype,device=device)
+    if out is None:
+        num = torch.zeros(D*D*H,dtype=residual.dtype,device=device)
+        den = torch.zeros(D*D*H,dtype=C.dtype,device=device)
+    else:
+        # Stream directly into a persistent FP64 half-volume on Apple CPUs.
+        # Zeroing a full D^3 grid for every orientation tile dominates at D=360.
+        num,den = (array.view(D*D*H) for array in out)
     for ez in (0,1):
         for ey in (0,1):
             for ex in (0,1):
@@ -118,13 +123,24 @@ def _backproject_torch(residual, C, rotations, coords, D):
 
 def _gradient(volume, y, c, C, cp, R, S, d0, use_triton, particle_weights=None,
               frequency_weights=None):
-    pred = project_fourier(volume,R,c)
+    metal = use_triton and volume.device.type == "mps"
+    if metal:
+        from .metal.refine import compact_grid, compact_project, grid_sources
+        pred = compact_project(volume.contiguous(),R.contiguous(),c)
+    else:
+        pred = project_fourier(volume,R,c)
     residual = C*pred-y*_phase(c,S,d0)
     residual[:,c.square().sum(-1) == 0] = 0
     fw = torch.ones(len(c),device=y.device,dtype=y.real.dtype) if frequency_weights is None else frequency_weights
     if fw.shape != (len(c),) or not bool(torch.isfinite(fw).all()) or bool((fw < 0).any()):
         raise ValueError("frequency_weights must be finite nonnegative [K]")
-    if use_triton:
+    if metal:
+        weight = fw*(c.square().sum(-1) != 0)
+        if particle_weights is not None:
+            weight = weight[None]*particle_weights[:,None]
+        grad,diag = grid_sources((residual*C*weight).contiguous(),(C.square()*weight).contiguous(),
+                                 R.contiguous(),compact_grid(*c.T),volume.shape[0])
+    elif use_triton:
         from .refinement_v2 import _backproject_source_whitened_v2
         D = volume.shape[0]
         params = _unit_ctf(len(y),volume.device) if cp is None else cp.clone()
@@ -169,9 +185,20 @@ def _resize_fourier(v, D):
     return _hermitian(out) if out.is_complex() else out
 
 
+def _metal_d2(v, group):
+    # A rotated D2 frame or C4 must use the general group action.
+    return (v.device.type == "mps" and v.dtype == torch.complex64 and len(group) == 4
+            and torch.equal(group.cpu(), build_point_group("D2")))
+
+
 def _symmetrize(v, group, radius):
     if len(group) == 1:
         return v
+    if _metal_d2(v, group):
+        from .metal.ops import d2_average
+        return d2_average(v.contiguous())[0]
+    if v.device.type == "mps":
+        return _symmetrize(v.cpu(),group.cpu(),radius).to(v.device)
     if is_exact_cubic_lattice_group(group):
         n,_ = symmetrize_halfspace_cubic_exact(v.to(torch.complex128),torch.zeros_like(v.real,dtype=torch.float64),group,average=True)
         return n.to(v.dtype)
@@ -188,6 +215,12 @@ def _symmetrize_statistics(gradient, normal, group, radius):
     """
     if len(group) == 1:
         return gradient,normal
+    if _metal_d2(gradient, group) and normal.dtype == torch.float32:
+        from .metal.ops import d2_average
+        return d2_average(gradient.contiguous(), normal.contiguous())
+    if gradient.device.type == "mps":
+        pair = _symmetrize_statistics(gradient.cpu(),normal.cpu(),group.cpu(),radius)
+        return tuple(t.to(gradient.device) for t in pair)
     if is_exact_cubic_lattice_group(group):
         grad_sym,normal_sym = symmetrize_halfspace_cubic_exact(
             gradient.to(torch.complex128),normal.to(torch.float64),group,average=True)
@@ -209,7 +242,7 @@ def _symmetry_aware_update(volume, gradient, metric, velocity, group, radius, *,
     raw_volume,raw_velocity = preconditioned_sgd_update(
         volume,gradient,metric,velocity,learning_rate=learning_rate,
         momentum=momentum,floor=floor)
-    if len(group) == 1 or is_exact_cubic_lattice_group(group):
+    if len(group) == 1 or _metal_d2(volume, group) or is_exact_cubic_lattice_group(group):
         return (_hermitian(_symmetrize(raw_volume,group,radius)),
                 _hermitian(_symmetrize(raw_velocity,group,radius)))
     previous_momentum = momentum*velocity
@@ -223,17 +256,19 @@ def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
                   paired_shifts=False):
     from .refinement_v2 import triton_estep_local_cone
     n,beam = base_R.shape[:2]
-    use_triton = volume.device.type == "cuda" and backend != "torch"
-    C = torch.ones_like(y.real) if cp is None else evaluate_ctf(cp,c,d0)
+    use_native = volume.device.type in ("cuda","mps") and backend != "torch"
+    if not use_native:
+        C = torch.ones_like(y.real) if cp is None else evaluate_ctf(cp,c,d0)
     beta = _beta(c) if frequency_weights is None else _beta(c)*frequency_weights
     best_score = torch.full((n,),torch.inf,device=volume.device)
     best_R,best_S = base_R[:,0].clone(),base_S[:,0].clone()
     batch = torch.arange(n,device=volume.device)
-    retained_score = torch.empty((n,0),device=volume.device)
-    retained_R = torch.empty((n,0,3,3),device=volume.device)
-    retained_S = torch.empty((n,0,2),device=volume.device)
+    if return_posterior:
+        retained_score = torch.empty((n,0),device=volume.device)
+        retained_R = torch.empty((n,0,3,3),device=volume.device)
+        retained_S = torch.empty((n,0,2),device=volume.device)
     for b in range(beam):
-        if use_triton:
+        if use_native:
             p = _unit_ctf(n,volume.device) if cp is None else cp
             scores = triton_estep_local_cone(volume,y,base_R[:,b].contiguous(),base_S[:,b].contiguous(),p,
                 cone,offsets,c[:,0].int().contiguous(),c[:,1].int().contiguous(),beta.contiguous(),d0=d0,
@@ -253,6 +288,8 @@ def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
         best_R = torch.where(improve[:,None,None],base_R[:,b]@cone[j],best_R)
         best_S = torch.where(improve[:,None],base_S[:,b]+offsets[si],best_S)
         best_score = torch.minimum(best_score,score)
+        if not return_posterior:
+            continue
         selected = scores.flatten(1).topk(min(posterior_keep,scores.shape[1]*scores.shape[2]),largest=False,dim=1)
         rsel,ssel = selected.indices//len(offsets),selected.indices%len(offsets)
         retained_score = torch.cat((retained_score,selected.values),1)
@@ -262,6 +299,9 @@ def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
         retained_score = retained_score.gather(1,top)
         retained_R = retained_R.gather(1,top[...,None,None].expand(-1,-1,3,3))
         retained_S = retained_S.gather(1,top[...,None].expand(-1,-1,2))
+    result = (best_R.contiguous(),best_S.contiguous(),best_score)
+    if not return_posterior:
+        return result
     non_dc = c.square().sum(-1)>0
     variance = y[:,non_dc].abs().square().mean(-1).clamp_min(1e-20)
     if frequency_weights is not None:
@@ -270,8 +310,14 @@ def _local_search(volume, y, c, cp, base_R, base_S, cone, offsets, d0, backend,
     weights = torch.softmax(logits,dim=1)
     posterior = {"rotations":retained_R,"shifts":retained_S,"weights":weights,
         "entropy":-(weights*weights.clamp_min(1e-30).log()).sum(-1)}
-    result = (best_R.contiguous(),best_S.contiguous(),best_score)
-    return (*result,posterior) if return_posterior else result
+    return (*result,posterior)
+
+
+def _calibration_rms(samples):
+    power = samples.abs().square()
+    if power.device.type == "mps":
+        power = power.cpu()
+    return max(float(power.double().mean().sqrt()), 1e-20)
 
 
 @torch.no_grad()
@@ -280,7 +326,8 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
                                  n_particles: int | None=None, callback: Callable | None=None,
                                  pool: DevicePool | None=None, base_shifts=None,
                                  alignment_precision=None, resume_state=None,
-                                 state_callback: Callable | None=None):
+                                 state_callback: Callable | None=None,
+                                 metal_proposals=None, proposal_scale=1.):
     """Reconstruct from spectra only, with Gaussian initialization and no pose input.
 
     For streaming pass images=None, n_particles, and
@@ -294,6 +341,8 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
     config.devices selects the coarse-search workers and its first device owns
     updates and local search. An explicit caller-owned pool takes precedence;
     a singleton configuration follows the ordinary single-device path.
+    For weighted Metal, optional ShiftProposals replace the global translation
+    stencil. proposal_scale converts detector pixels to config.box_size units.
     """
     if not isinstance(config,AbInitioConfig):
         raise TypeError("config must be an AbInitioConfig")
@@ -303,10 +352,15 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
             return run_ab_initio_reconstruction(images,coords,ctf_params,config,
                 particle_loader=particle_loader,n_particles=n_particles,callback=callback,pool=owned_pool,
                 base_shifts=base_shifts,alignment_precision=alignment_precision,
-                resume_state=resume_state,state_callback=state_callback)
+                resume_state=resume_state,state_callback=state_callback,
+                metal_proposals=metal_proposals,proposal_scale=proposal_scale)
     requested_device = cfg.devices[0] if cfg.devices is not None else cfg.device
     device = pool.leader if pool is not None else torch.device(
-        ("cuda" if torch.cuda.is_available() else "cpu") if requested_device == "auto" else requested_device)
+        ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu") if requested_device == "auto" else requested_device)
+    if cfg.backend == "metal" and device.type != "mps":
+        raise ValueError("metal backend requires MPS")
+    if device.type == "mps" and (device.index not in (None,0) or not torch.backends.mps.is_available()):
+        raise ValueError("Apple GPU unavailable")
     if cfg.backend == "triton" and device.type != "cuda":
         raise ValueError("triton backend requires CUDA/ROCm")
     coords_cpu = _validate_coords(coords,cfg.box_size).cpu()
@@ -324,13 +378,18 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         if particle_loader is None or not isinstance(n_particles,int) or n_particles < 1:
             raise ValueError("streaming requires particle_loader and positive n_particles")
         N,load = n_particles,particle_loader
+    metal_cartesian = (device.type == "mps" and cfg.backend != "torch"
+                       and cfg.coarse_search_method in ("auto","exhaustive"))
+    if metal_proposals is not None and (not metal_cartesian or alignment_precision is None
+                                        or len(metal_proposals.positions) != N):
+        raise ValueError("metal_proposals needs weighted Cartesian Metal and one row per image")
     if alignment_precision is not None:
         alignment_precision = torch.as_tensor(alignment_precision,device=device,dtype=torch.float32)
-        if (cfg.coarse_search_method != "polar_fft" or alignment_precision.ndim != 1
+        if ((cfg.coarse_search_method != "polar_fft" and not metal_cartesian) or alignment_precision.ndim != 1
                 or len(alignment_precision) < cfg.box_size//2+1
                 or not bool(torch.isfinite(alignment_precision).all())
                 or bool((alignment_precision < 0).any()) or not bool((alignment_precision > 0).any())):
-            raise ValueError("alignment_precision requires polar_fft and finite nonnegative radial weights through Nyquist")
+            raise ValueError("alignment_precision requires polar_fft or Cartesian Metal and finite nonnegative radial weights through Nyquist")
     has_base_shifts = base_shifts is not None
     base_shifts = torch.zeros((N,2),device=device) if base_shifts is None else torch.as_tensor(base_shifts,device=device,dtype=torch.float32)
     if base_shifts.shape != (N,2) or not bool(torch.isfinite(base_shifts).all()):
@@ -347,7 +406,7 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
     calibration = load(torch.arange(min(N,cfg.batch_size)),sample_coords)
     if not torch.is_tensor(calibration) or not calibration.is_complex() or calibration.shape != (min(N,cfg.batch_size),len(sample_coords)) or not bool(torch.isfinite(calibration).all()):
         raise ValueError("particle_loader must return finite complex [B,K] spectra")
-    data_scale = max(float(calibration.abs().square().double().mean().sqrt()),1e-20)
+    data_scale = _calibration_rms(calibration)
     del calibration
     # Local generators preserve caller RNG state. Initialization is iid Gaussian.
     gen = torch.Generator(device="cpu").manual_seed(cfg.seed)
@@ -360,7 +419,9 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         # Fractional phase ramps are ambiguous on the real FFT Nyquist planes.
         # These frequencies are outside every allowed data cutoff anyway.
         volume[D//2,:,:],volume[:,D//2,:],volume[:,:,-1] = 0,0,0
-    group = build_point_group(cfg.symmetry,device=device)
+    # Metal dispatch inspects the small group on the host. Keeping that
+    # metadata here avoids a device synchronization on every projection.
+    group = build_point_group(cfg.symmetry, device="cpu" if device.type == "mps" else device)
     volume = _symmetrize(volume,group,min(final_radius,D//2-2))
     velocity,diagonal = torch.zeros_like(volume),torch.zeros_like(volume.real)
     bank_device = "cpu" if pool is not None and len(pool) > 1 else device
@@ -432,7 +493,20 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
                                           count,rounding_mode="floor")
                     search_bank = bank[frame_ids]
             shifts = base_shifts[ids,None]+global_offsets[None] if has_base_shifts else global_offsets
-            if alignment_precision is not None:
+            if alignment_precision is not None and metal_cartesian:
+                from .metal.refine import bank_search
+                if shifts.ndim == 2:
+                    shifts = shifts[None].expand(len(y),-1,-1)
+                C = torch.ones_like(y.real) if p is None else evaluate_ctf(p,c,cfg.box_size)
+                weights = _beta(c)*_radial_precision(alignment_precision,c)
+                if metal_proposals is not None:
+                    candidates = metal_proposals.search(volume.contiguous(),y,c,C,search_bank,indices,
+                        cfg.box_size,min(cfg.top_b,len(bank)),cfg.rotation_chunk_size,weights,
+                        scale=proposal_scale,temperature=temperature,group=group)
+                else:
+                    candidates = bank_search(volume.contiguous(),y,c,C,search_bank,shifts,cfg.box_size,
+                        min(cfg.top_b,len(bank)),cfg.rotation_chunk_size,weights)
+            elif alignment_precision is not None:
                 if shifts.ndim == 2:
                     shifts = shifts[None].expand(len(y),-1,-1)
                 if not complete:
@@ -489,7 +563,7 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
         grad,normal,objective = torch.zeros_like(volume),torch.zeros_like(diagonal),0.0
         for j in range(post["weights"].shape[1]):
             gj,dj,oj = _gradient(volume,y,c,C,p,post["rotations"][:,j].contiguous(),
-                post["shifts"][:,j].contiguous(),cfg.box_size,device.type == "cuda" and cfg.backend != "torch",
+                post["shifts"][:,j].contiguous(),cfg.box_size,device.type in ("cuda","mps") and cfg.backend != "torch",
                 particle_weights=post["weights"][:,j].contiguous(),
                 frequency_weights=None if alignment_precision is None else _radial_precision(alignment_precision,c))
             grad.add_(gj)
@@ -578,7 +652,7 @@ def run_ab_initio_reconstruction(images, coords, ctf_params=None, config=None, *
             else "fundamental_domain_filtered"),
         "polar_cartesian_screening_certified":False if cfg.coarse_search_method == "polar_fft" else None,
         "all_bounded_bank_searches_certified":all(bank_certificates) if bank_certificates else None,
-        "local_backend":"triton" if device.type == "cuda" and cfg.backend != "torch" else "torch",
+        "local_backend":({"cuda":"triton","mps":"metal"}.get(device.type,"torch") if cfg.backend != "torch" else "torch"),
         "preconditioner":"ema_positive_normal_row_sum_majorizer; no objective ridge",
         "learning_rate_schedule":"eta0*(1+t/decay_steps)^(-power), 0.5<power<=1; no convergence guarantee",
         "posterior":"truncated_local_hypotheses; observation_energy_scaled_temperature",
@@ -622,10 +696,13 @@ def refit_ab_initio_volume(volume_fourier, images, coords, rotations, shifts,
     for name,value in (("steps",steps),("batch_size",batch_size)):
         if isinstance(value,bool) or not isinstance(value,int) or value < 1:
             raise ValueError(f"{name} must be a positive integer")
-    if backend not in ("auto","torch","triton"):
-        raise ValueError("backend must be auto, torch, or triton")
-    use_triton = device.type == "cuda" and backend != "torch"
-    if backend == "triton" and not use_triton:
+    if backend not in ("auto","torch","triton","metal"):
+        raise ValueError("backend must be auto, torch, triton, or metal")
+    wide = torch.device("cpu") if device.type == "mps" else device
+    use_triton = device.type in ("cuda","mps") and backend != "torch"
+    if backend == "metal" and device.type != "mps":
+        raise ValueError("metal refitting requires MPS")
+    if backend == "triton" and device.type != "cuda":
         raise ValueError("triton refitting requires a CUDA/ROCm volume")
     if not math.isfinite(preconditioner_floor) or preconditioner_floor <= 0:
         raise ValueError("preconditioner_floor must be positive")
@@ -668,7 +745,7 @@ def refit_ab_initio_volume(volume_fourier, images, coords, rotations, shifts,
     if not torch.is_tensor(calibration) or not calibration.is_complex() or calibration.shape != (min(N,batch_size),len(active)) or not bool(torch.isfinite(calibration).all()):
         raise ValueError("particle_loader must return finite complex [B,K] spectra")
     non_dc = active.square().sum(-1)>0
-    scale = max(float(calibration[:,non_dc.to(calibration.device)].abs().square().double().mean().sqrt()),1e-20)
+    scale = _calibration_rms(calibration[:,non_dc.to(calibration.device)])
     del calibration
     volume = (v0.detach().to(torch.complex64)/scale).clone()
     k = torch.fft.fftfreq(D,device=device)*D
@@ -684,8 +761,8 @@ def refit_ab_initio_volume(volume_fourier, images, coords, rotations, shifts,
     for pass_index in range(steps+1):
         need_gradient = pass_index < steps
         if need_gradient:
-            gradient_sum = torch.zeros_like(volume,dtype=torch.complex128)
-            normal_sum = torch.zeros_like(volume.real,dtype=torch.float64)
+            gradient_sum = torch.zeros_like(volume,device=wide,dtype=torch.complex128)
+            normal_sum = torch.zeros_like(volume.real,device=wide,dtype=torch.float64)
         objective_sum = 0.0
         for start in range(0,N,batch_size):
             indices = torch.arange(start,min(N,start+batch_size))
@@ -698,8 +775,8 @@ def refit_ab_initio_volume(volume_fourier, images, coords, rotations, shifts,
             rb,sb = R[start:start+len(indices)],S[start:start+len(indices)]
             if need_gradient:
                 grad,normal,objective = _gradient(volume,y,c,C,p,rb,sb,d0,use_triton)
-                gradient_sum.add_(grad.to(torch.complex128),alpha=len(indices))
-                normal_sum.add_(normal.to(torch.float64),alpha=len(indices))
+                gradient_sum.add_(grad.to(wide).to(torch.complex128),alpha=len(indices))
+                normal_sum.add_(normal.to(wide).double(),alpha=len(indices))
                 objective_sum += float(objective)*len(indices)
             else:
                 residual = C*project_fourier(volume,rb,c)-y*_phase(c,sb,d0)
@@ -714,9 +791,9 @@ def refit_ab_initio_volume(volume_fourier, images, coords, rotations, shifts,
             break
         gradient,normal = gradient_sum/N,normal_sum/N
         old = volume
-        updated,_ = preconditioned_sgd_update(volume.to(torch.complex128),gradient,normal,
+        updated,_ = preconditioned_sgd_update(volume.to(wide).to(torch.complex128),gradient,normal,
             torch.zeros_like(gradient),learning_rate=1.0,momentum=0.0,floor=preconditioner_floor)
-        volume = _hermitian((updated*support).to(torch.complex64))
+        volume = _hermitian((updated*support.to(wide)).to(torch.complex64).to(device))
         if not bool(torch.isfinite(volume).all()):
             raise FloatingPointError("nonfinite fixed-pose Jacobi update")
         trajectory.append({"iteration":pass_index+1,"radius":cutoff,"particles":N,
@@ -727,7 +804,7 @@ def refit_ab_initio_volume(volume_fourier, images, coords, rotations, shifts,
     diagnostics = {"method":"fixed_pose_full_data_residual_jacobi","steps":steps,
         "gradient_passes":steps,"final_residual_only_passes":1,"pose_reassignment":False,
         "oracle_control":False,"radius":cutoff,"data_rms_scale":scale,
-        "backend":"triton_csr" if use_triton else "torch",
+        "backend":("metal" if device.type == "mps" else "triton_csr") if use_triton else "torch",
         "initial_data_objective":trajectory[0]["objective_before_update"],
         "final_data_objective":trajectory[-1]["objective_after_update"],
         "elapsed_seconds":time.perf_counter()-start_time}

@@ -10,6 +10,8 @@ import mrcfile
 import numpy as np
 import torch
 
+from .._refinement_common import fp64_device
+
 from ..ab_initio import evaluate_ctf, fourier_coordinates
 from .star_io import (
     Block,
@@ -377,14 +379,16 @@ def resolve_devices(devices: str | None, device: str) -> tuple[torch.device, ...
     if devices is None:
         names = [device]
     elif devices.strip().lower() == "auto":
-        names = [f"cuda:{i}" for i in range(torch.cuda.device_count())] or ["cpu"]
+        names = [f"cuda:{i}" for i in range(torch.cuda.device_count())] or ["mps" if torch.backends.mps.is_available() else "cpu"]
     else:
         names = [name.strip() for name in devices.split(",")]
         if not all(names):
             raise ValueError("--devices must be auto or a nonempty comma-separated device list")
     resolved = tuple(torch.device(name) for name in names)
-    if any(d.type not in ("cpu", "cuda") for d in resolved):
-        raise ValueError("--devices supports CPU and CUDA/HIP devices")
+    if any(d.type not in ("cpu", "cuda", "mps") for d in resolved):
+        raise ValueError("--devices supports CPU, MPS and CUDA/HIP devices")
+    if any(d.type == "mps" for d in resolved) and (len(resolved) != 1 or resolved[0].index not in (None, 0)):
+        raise ValueError("MPS requires a single Apple GPU")
     return resolved
 
 
@@ -428,21 +432,24 @@ def estimate_ctf_noise_signal_prior(
     sh = k.float().norm(dim=1).round().long().clamp(1, lim)
     n_sub = min(4096, len(obs))
     ids = torch.linspace(0, len(obs) - 1, n_sub, device=device).round().long()
-    x = evaluate_ctf(ct[ids], k, d).square().double()
-    y = obs[ids[:, None], k[:, 1] % d, k[:, 0]].abs().square().double()
+    # Accumulate the shell regression in double precision on the host for MPS.
+    wide = fp64_device(device)
+    x = evaluate_ctf(ct[ids], k, d).square().to(wide).double()
+    y = obs[ids[:, None], k[:, 1] % d, k[:, 0]].abs().square().to(wide).double()
+    sh = sh.to(wide)
 
     count = torch.bincount(sh, minlength=lim + 1).double().clamp_min(1.0)
 
     def avg(a):
-        return torch.zeros(lim + 1, dtype=torch.float64, device=device).scatter_add_(0, sh, a.mean(0)) / count
+        return torch.zeros(lim + 1, dtype=torch.float64, device=wide).scatter_add_(0, sh, a.mean(0)) / count
 
     mx, my = avg(x), avg(y)
     var_x = (avg(x * x) - mx.square()).clamp_min(1.0e-12)
     slope = (avg(x * y) - mx * my) / var_x
     noise = (my - mx * slope).clamp(0.12 * my, my).clamp_min(1.0e-20)
     signal = ((my - noise) / mx.clamp_min(0.001)).clamp(0.01 * my, 200.0 * my).clamp_min(1.0e-20)
-    idx = torch.arange(d // 2 + 1, device=device).clamp(1, lim)
-    return noise[idx].float().contiguous(), signal[idx].float().contiguous()
+    idx = torch.arange(d // 2 + 1, device=wide).clamp(1, lim)
+    return noise[idx].float().to(device).contiguous(), signal[idx].float().to(device).contiguous()
 
 
 @torch.no_grad()

@@ -516,8 +516,11 @@ def test_mode_blind_cpu_end_to_end_and_forbids_reference(tmp_path):
     assert np.isfinite(saved.R).all() and np.isfinite(saved.S).all()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Actual Triton GPU required")
-def test_gpu_v023_modes_refine_micelle_class2d_global_blind(tmp_path):
+@pytest.mark.parametrize("device", [
+    pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton GPU required")),
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Apple GPU required")),
+])
+def test_gpu_v023_modes_refine_micelle_class2d_global_blind(tmp_path, device):
     star_path, _ = _make_synthetic_stack(tmp_path, box=32, pixel=1.5, n_particles=12)
 
     # 1. GPU Refine with Rank-5 micelle deflation, paired cone/defocus rescore, soft M-step, auto mask, 1D Wiener!
@@ -542,7 +545,7 @@ def test_gpu_v023_modes_refine_micelle_class2d_global_blind(tmp_path):
                 "--micelle_band", "12,30",
                 "--solvent_mask", "auto",
                 "--wiener_filter", "1",
-                "--device", "cuda:0",
+                "--device", device,
             ]
         )
         == 0
@@ -565,7 +568,7 @@ def test_gpu_v023_modes_refine_micelle_class2d_global_blind(tmp_path):
                 "--class2d_classes", "4",
                 "--iterations", "2",
                 "--batch_size", "6",
-                "--device", "cuda:0",
+                "--device", device,
             ]
         )
         == 0
@@ -599,7 +602,7 @@ def test_gpu_v023_modes_refine_micelle_class2d_global_blind(tmp_path):
                 "--micelle", "on",
                 "--micelle_band", "12,30",
                 "--defocus_polish", "1",
-                "--device", "cuda:0",
+                "--device", device,
             ]
         )
         == 0

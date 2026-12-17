@@ -89,6 +89,8 @@ def _search_pose_bank_single(volume, images, coords, ctf_params=None, *, rotatio
     D = int(volume.shape[0])
     d0 = D if d0 is None else int(d0)
     device = volume.device
+    if backend == "metal" and device.type != "mps":
+        raise ValueError("metal backend requires MPS")
     reuse = method in ("cached_v2", "wmma_v2")
     # For these small integer grids avoid many serialized device reductions.
     validated = _validate_coords(torch.as_tensor(coords).cpu() if reuse else coords,d0)
@@ -100,7 +102,7 @@ def _search_pose_bank_single(volume, images, coords, ctf_params=None, *, rotatio
     if (R.ndim != 3 or R.shape[1:] != (3,3) or not len(R) or top_b < 1
             or (top_b > len(R) and method != "polar_fft")):
         raise ValueError("rotations must be nonempty [M,3,3] with a valid top_b")
-    if backend not in ("auto","torch","triton") or rotation_chunk_size < 1:
+    if backend not in ("auto","torch","triton","metal") or rotation_chunk_size < 1:
         raise ValueError("invalid backend or rotation_chunk_size")
     if method not in ("exhaustive", "bounded", "fp16_gemm", "polar_fft", "cached_v2", "wmma_v2"):
         raise ValueError("invalid search method")
@@ -177,6 +179,9 @@ def _search_pose_bank_single(volume, images, coords, ctf_params=None, *, rotatio
         return {"scores":bounded.scores,"rotations":R[bounded.rotation_indices],
             "shifts":S[0][bounded.shift_indices],"indices":bounded.rotation_indices,
             "diagnostics":diagnostics}
+    if device.type == "mps" and backend in ("auto","metal"):
+        from .metal.refine import bank_search
+        return bank_search(volume.contiguous(),y,c,C,R,S,d0,top_b,rotation_chunk_size,_beta(c))
     use_triton = backend != "torch" and device.type == "cuda" and complete
     if backend == "triton" and not use_triton:
         raise ValueError("triton bank scoring requires CUDA/ROCm and a complete integer-radius disk")

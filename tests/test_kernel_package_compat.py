@@ -48,7 +48,17 @@ assert legacy is _kernels_impl is kernels._impl
 assert Path(_kernels_impl.__file__).parent.parent == Path.cwd()
 assert _ctf_at is _kernels_impl._ctf_at
 assert _prepare_ctf is _kernels_impl._prepare_ctf
-assert len(cryo_bench_harness.discover_triton_suites(True)[1]) == 3
+import sys
+suites = cryo_bench_harness.discover_triton_suites(True)[1]
+if sys.platform == "darwin":
+    from triton_cryoem import metal
+    assert Path(metal.__file__).resolve().parent == Path.cwd() / "triton_cryoem" / "metal"
+    for shader in ("operators.metal", "pose.metal"):
+        assert Path(metal.__file__).with_name(shader).is_file()
+    assert len(suites) == 2
+    assert kernels.triton_project is metal.project
+    sys.exit(0)
+assert len(suites) == 3
 old = legacy.IS_HIP
 try:
     legacy.IS_HIP = False

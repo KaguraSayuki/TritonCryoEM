@@ -13,6 +13,8 @@ import math
 import numpy as np
 import torch
 
+from ._refinement_common import fp64_device
+
 from .ab_initio import evaluate_ctf, project_fourier
 
 
@@ -46,7 +48,8 @@ def diagnose_micelle_spectrum(
     if not math.isfinite(float(fov)) or float(fov) <= 0:
         raise ValueError("fov must be finite and positive")
 
-    device = obs.device
+    # MPS has no FP64. Only the selected power samples need a host reduction.
+    device = fp64_device(obs.device)
     ky = torch.fft.fftfreq(d, device=device) * d
     kx = torch.arange(h, device=device, dtype=ky.dtype)
     yy, xx = torch.meshgrid(ky, kx, indexing="ij")
@@ -58,7 +61,7 @@ def diagnose_micelle_spectrum(
 
     n_sub = min(int(max_samples), len(obs))
     ids = torch.linspace(0, len(obs) - 1, n_sub, device=device).round().long()
-    p_mean = obs[ids].abs().square().double().mean(dim=0)
+    p_mean = obs[ids.to(obs.device)].abs().square().to(device).double().mean(dim=0)
     flat_sh = sh.reshape(-1)
     num = torch.zeros(d // 2 + 1, dtype=torch.float64, device=device).scatter_add_(
         0, flat_sh, (p_mean * mult).reshape(-1)
@@ -161,14 +164,17 @@ class AnnularMicelleDeflator:
         self.coords_mic = torch.stack((self.kx_mic, self.ky_mic), dim=-1).to(torch.long).contiguous()
         self.scale_mic = torch.sqrt(w_al.index_select(0, self.mic_idx).clamp_min(0.0)).contiguous()
 
-        x = self.kx_mic.double()
-        y = self.ky_mic.double()
+        # The small shell bases require FP64 orthogonalization. The large
+        # projection and score contractions stay on the particle device.
+        wide = fp64_device(kx_al.device)
+        x = self.kx_mic.to(wide).double()
+        y = self.ky_mic.to(wide).double()
         rmax = torch.hypot(x, y).clamp_min(1.0)
         u, v = x / rmax, y / rmax
         self.even_modes = torch.stack((torch.ones_like(u), u * u - v * v, 2.0 * u * v), dim=-1)
         self.odd_modes = torch.stack((u, v), dim=-1)
 
-        sh_mic = sh_al.index_select(0, self.mic_idx)
+        sh_mic = sh_al.index_select(0, self.mic_idx).to(wide)
         self.shell_slices: list[torch.Tensor] = []
         for r_val in range(self.r_lo, self.r_hi + 1):
             ids = torch.nonzero(sh_mic == r_val, as_tuple=False).squeeze(1).contiguous()
@@ -194,16 +200,16 @@ class AnnularMicelleDeflator:
         """Return ``(Q_re [B, K_mic, 3*S], Q_im [B, K_mic, 2*S], ctf_mic [B, K_mic])``."""
         b = len(ctf_batch)
         ctf_mic = evaluate_ctf(ctf_batch.contiguous(), self.coords_mic, self.d0).to(torch.float32)
-        sc = (ctf_mic * self.scale_mic[None, :]).double()
-        q_re = torch.zeros((b, self.k_mic, self.n_shells * 3), dtype=torch.float32, device=ctf_batch.device)
-        q_im = torch.zeros((b, self.k_mic, self.n_shells * 2), dtype=torch.float32, device=ctf_batch.device)
+        sc = (ctf_mic * self.scale_mic[None, :]).to(self.even_modes.device).double()
+        q_re = torch.zeros((b, self.k_mic, self.n_shells * 3), dtype=torch.float32, device=sc.device)
+        q_im = torch.zeros((b, self.k_mic, self.n_shells * 2), dtype=torch.float32, device=sc.device)
         for s_idx, ids in enumerate(self.shell_slices):
             sc_s = sc[:, ids, None]
             a_re = sc_s * self.even_modes[ids][None, :, :]
             a_im = sc_s * self.odd_modes[ids][None, :, :]
             q_re[:, ids, 3 * s_idx : 3 * s_idx + 3] = _orthonormalize_small(a_re)
             q_im[:, ids, 2 * s_idx : 2 * s_idx + 2] = _orthonormalize_small(a_im)
-        return q_re, q_im, ctf_mic
+        return q_re.to(ctf_mic.device), q_im.to(ctf_mic.device), ctf_mic
 
     @torch.no_grad()
     def deflate_scores(

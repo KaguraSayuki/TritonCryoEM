@@ -12,6 +12,8 @@ import pytest
 import triton_cryoem as tce
 import triton_cryoem_kernels as tck
 
+triton_dispatch = pytest.mark.skipif(not hasattr(tck, "triton"), reason="Triton dispatch tables")
+
 
 def _random_so3(count: int, seed: int, device: torch.device) -> torch.Tensor:
     g = torch.Generator(device="cpu")
@@ -91,6 +93,7 @@ def _make_ctf_params(N: int, seed: int, apix: float, device: torch.device) -> to
     return torch.stack([du, dv, alpha, lam, cs, wa, px, bfac, phi], dim=-1).to(device=device, dtype=torch.float32).contiguous()
 
 
+@triton_dispatch
 def test_cuda_and_hip_autotune_contract(monkeypatch):
     """Red Line #1: IS_HIP=False must NEVER emit waves_per_eu and must include num_stages in {1, 2}."""
     monkeypatch.setattr(tck, "IS_HIP", False)
@@ -127,6 +130,7 @@ def test_cuda_and_hip_autotune_contract(monkeypatch):
     ("hip:gfx1201", 32, 16 * 64, 32, 257, False),
     ("cuda:sm_120", 170, 16 * 170, 32, 257, True),
 ])
+@triton_dispatch
 def test_estep_split_dispatch(monkeypatch, arch, processors, n, m, k, expected_split):
     device = torch.device("cuda:0")  # PyTorch also uses 'cuda' for HIP devices
     monkeypatch.setitem(tck._target_cache, ("cuda", 0), arch)
@@ -150,12 +154,14 @@ def test_estep_split_dispatch(monkeypatch, arch, processors, n, m, k, expected_s
     ("Tesla T4", 1024, 128, True),
     ("Tesla T4", 1024, 192, False),
 ])
+@triton_dispatch
 def test_mstep_device_table(monkeypatch, name, n, d, use_v1):
     props = SimpleNamespace(name=name)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _: props)
     assert tck._prefer_mstep_scatter.__wrapped__(torch.device("cuda:0"), n, d) is use_v1
 
 
+@triton_dispatch
 def test_5090_calibration(monkeypatch, tmp_path):
     from benchmarks.scripts.benchmark_dispatch import save_calibration
 
@@ -194,6 +200,7 @@ def test_5090_calibration(monkeypatch, tmp_path):
     (False, False, "linear", False, True, 30, False),
     (True, False, "linear", False, True, None, False),
 ])
+@triton_dispatch
 def test_public_mstep_dispatch(monkeypatch, hip, shifted, interpolation, weighted, ctf_on, radius, use_v1):
     n, d = 1024, 64
     particles = torch.empty(n, d, d // 2 + 1, device="meta", dtype=torch.complex64)

@@ -7,7 +7,8 @@ import pytest
 import torch
 
 from benchmarks.cryoem import empiar10786_blind_io as io
-from benchmarks.cryoem import gpcr_local_ops as gops
+from triton_cryoem.micelle import diagnose_micelle_spectrum
+from triton_cryoem.postprocess import build_half_solvent_mask, compute_gold_standard_wiener_filter
 from benchmarks.cryoem import pack_empiar10786_compact as pack
 
 
@@ -113,7 +114,7 @@ def test_diagnose_micelle_spectrum():
     # White noise should not trigger micelle detection; strong 35 A ring should trigger it.
     rng = torch.Generator().manual_seed(7)
     white = torch.complex(torch.randn(16, 128, 65, generator=rng), torch.randn(16, 128, 65, generator=rng))
-    d_white = gops.diagnose_micelle_spectrum(white, fov=267.2)
+    d_white = diagnose_micelle_spectrum(white, fov=267.2)
     assert not d_white["micelle_detected"]
 
     ky = torch.fft.fftfreq(128) * 128
@@ -121,7 +122,7 @@ def test_diagnose_micelle_spectrum():
     rad = torch.hypot(xx, yy)
     boost = 1.0 + 4.0 * torch.exp(-0.5 * ((rad - 267.2 / 35.0) / 2.0) ** 2)
     mic = white * boost[None, :, :]
-    d_mic = gops.diagnose_micelle_spectrum(mic, fov=267.2)
+    d_mic = diagnose_micelle_spectrum(mic, fov=267.2)
     assert d_mic["micelle_detected"]
     assert d_mic["power_35A_over_8A"] > 2.5
 
@@ -135,13 +136,13 @@ def test_per_half_solvent_mask_and_gold_standard_wiener():
     v1 = signal + 0.05 * rng.normal(size=(n, n, n)).astype(np.float32)
     v2 = signal + 0.05 * rng.normal(size=(n, n, n)).astype(np.float32)
 
-    m1, i1 = gops.build_half_solvent_mask(v1, apix, lp_A=(20.0, 15.0), expand_A=4.0, edge_A=6.0)
-    m2, i2 = gops.build_half_solvent_mask(v2, apix, lp_A=(20.0, 15.0), expand_A=4.0, edge_A=6.0)
+    m1, i1 = build_half_solvent_mask(v1, apix, lp_A=(20.0, 15.0), expand_A=4.0, edge_A=6.0)
+    m2, i2 = build_half_solvent_mask(v2, apix, lp_A=(20.0, 15.0), expand_A=4.0, edge_A=6.0)
     assert m1.shape == (n, n, n) and 0.0 <= m1.min() and m1.max() <= 1.0
     assert not i1["sphere_fallback"] and not i2["sphere_fallback"]
     assert 0.01 < i1["mask_fraction"] < 0.5
 
-    w, st = gops.compute_gold_standard_wiener_filter(v1, v2, m1, m2, apix, min_zero_shell=4)
+    w, st = compute_gold_standard_wiener_filter(v1, v2, m1, m2, apix, min_zero_shell=4)
     assert w.shape == (n // 2 + 1,)
     assert np.isfinite(w).all() and w[0] == 1.0 and w.min() >= 0.0 and w.max() <= 1.0
     assert w[-1] == 0.0

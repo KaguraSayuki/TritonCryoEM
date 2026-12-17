@@ -1,5 +1,15 @@
 """TritonCryoEM: Cross-platform fused Cryo-EM 3D Fourier E-M operators."""
 
+import sys as _sys
+
+if _sys.platform == "darwin":
+    # Keep imports in older drivers working without loading Triton decorators.
+    from . import _metal_impl as _kernels_impl
+    from . import _metal_refinement as refinement_v2
+
+    _sys.modules[__name__ + "._kernels_impl"] = _kernels_impl
+    _sys.modules[__name__ + ".refinement_v2"] = refinement_v2
+
 from .kernels import (
     IS_HIP,
     __version__,

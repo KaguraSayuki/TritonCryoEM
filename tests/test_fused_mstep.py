@@ -2,6 +2,8 @@
 import math
 
 import pytest
+
+pytest.importorskip("triton", reason="Tests the Triton implementation and its CUDA/ROCm dispatch")
 import torch
 
 from triton_cryoem import _mstep, refinement_v2 as ref

@@ -12,6 +12,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .._refinement_common import fp64_device
+
 from ..distributed import DevicePool
 from ..micelle import diagnose_micelle_spectrum
 from ..postprocess import (
@@ -183,7 +185,8 @@ def _run_reconstruct_or_refine_core(
     with device_context, torch.no_grad(), pool_context as pool:
         if pool is not None:
             device = pool.leader
-        group_f64 = torch.as_tensor(symmetry, dtype=torch.float64, device=device)
+        wide = fp64_device(device)
+        group_f64 = torch.as_tensor(symmetry, dtype=torch.float64, device=wide)
         cubic_collapse = len(group_f64) > 1 and is_exact_cubic_lattice_group(group_f64)
 
         def make_batches(half_id: int):
@@ -250,7 +253,7 @@ def _run_reconstruct_or_refine_core(
                 for other_n, other_d in parts[1:]:
                     n_sh.add_(other_n.to(device))
                     d_sh.add_(other_d.to(device))
-            return finalize_shell_noise_variance(n_sh, d_sh)
+            return finalize_shell_noise_variance(n_sh, d_sh).to(device)
 
         def run_one_refine_step(half_id: int, ref_vol: torch.Tensor, stage: int, resolution: float):
             batches = make_batches(half_id)
@@ -333,7 +336,7 @@ def _run_reconstruct_or_refine_core(
                 resolve_micelle_for_half(half)
                 print(f"Reconstructing half {half}", flush=True)
                 n_h, d_h = accumulate_for_half(half)
-                ref_h = refinement_reference(n_h, d_h)
+                ref_h = refinement_reference(n_h, d_h).to(device)
                 if args.in_3dref:
                     ref_h = add_initial_reference(ref_h, args.in_3dref, output_pixel, size, lowpass_A=args.init_lowpass)
                 nums.append(n_h)
@@ -358,7 +361,7 @@ def _run_reconstruct_or_refine_core(
                             ref_in = _apply_ref_conditioning(ref_in, mask_h, wiener_shells)
                         n_h, d_h = run_one_refine_step(half, ref_in, stage, resolution)
                         nums[idx], dens[idx] = n_h, d_h
-                        refs[idx] = refinement_reference(n_h, d_h)
+                        refs[idx] = refinement_reference(n_h, d_h).to(device)
                         half_reals.append(unfiltered_real_map(divide_accumulators(n_h, d_h, 0.0), size))
 
                     if user_mask_native is not None:
@@ -384,7 +387,7 @@ def _run_reconstruct_or_refine_core(
                 print(f"Reconstructing half {half}", flush=True)
                 numerator, denominator = accumulate_for_half(half)
                 if active_mode == "refine":
-                    reference = refinement_reference(numerator, denominator)
+                    reference = refinement_reference(numerator, denominator).to(device)
                     if args.in_3dref:
                         reference = add_initial_reference(
                             reference, args.in_3dref, output_pixel, size, lowpass_A=args.init_lowpass
@@ -401,7 +404,7 @@ def _run_reconstruct_or_refine_core(
                                     mask_h, _ = build_half_solvent_mask(ref_real, output_pixel)
                                 ref_in = _apply_ref_conditioning(ref_in, mask_h, None)
                             numerator, denominator = run_one_refine_step(half, ref_in, stage, resolution)
-                            reference = refinement_reference(numerator, denominator)
+                            reference = refinement_reference(numerator, denominator).to(device)
                     del reference
 
                 spectrum = divide_accumulators(numerator, denominator, 0.0)

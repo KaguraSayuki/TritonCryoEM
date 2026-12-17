@@ -7,6 +7,8 @@ import math
 
 import numpy as np
 import torch
+
+from .._refinement_common import fp64_device
 import torch.nn.functional as F
 
 from ..ab_initio import evaluate_ctf, project_fourier
@@ -56,12 +58,13 @@ def accumulate_half(batches, padded_size: int, output_pixel: float, symmetry: np
 
     p = padded_size
     shape = (p, p, p // 2 + 1)
-    numerator = torch.zeros(shape, dtype=torch.complex128, device=device)
-    denominator = torch.zeros(shape, dtype=torch.float64, device=device)
+    wide = fp64_device(device)
+    numerator = torch.zeros(shape, dtype=torch.complex128, device=wide)
+    denominator = torch.zeros(shape, dtype=torch.float64, device=wide)
 
-    group_f64 = torch.as_tensor(symmetry, dtype=torch.float64, device=device)
+    group_f64 = torch.as_tensor(symmetry, dtype=torch.float64, device=wide)
     cubic_collapse = len(group_f64) > 1 and is_exact_cubic_lattice_group(group_f64)
-    active_group = group_f64[:1].to(torch.float32) if cubic_collapse else group_f64.to(torch.float32)
+    active_group = (group_f64[:1] if cubic_collapse else group_f64).float().to(device)
 
     for batch in batches():
         Y, R, S, C = (batch[k] for k in ("Y", "R", "S", "C"))
@@ -86,23 +89,23 @@ def accumulate_half(batches, padded_size: int, output_pixel: float, symmetry: np
                     interpolation="linear",
                 )
                 alpha = 1.0 if cubic_collapse else (1.0 / len(group_f64))
-                numerator.add_(gn.to(torch.complex128), alpha=alpha)
-                denominator.add_(gd.to(torch.float64), alpha=alpha)
+                numerator.add_(gn.to(wide).to(torch.complex128), alpha=alpha)
+                denominator.add_(gd.to(wide).to(torch.float64), alpha=alpha)
         else:
-            ky = torch.arange(d, dtype=torch.float64, device=device)
+            ky = torch.arange(d, dtype=torch.float64, device=wide)
             ky = torch.where(ky < d // 2, ky, ky - d)
-            kx = torch.arange(d // 2 + 1, dtype=torch.float64, device=device)
-            sr = torch.remainder(S[:, 0].double(), d)
-            sc = torch.remainder(S[:, 1].double(), d)
+            kx = torch.arange(d // 2 + 1, dtype=torch.float64, device=wide)
+            sr = torch.remainder(S[:, 0].to(wide).double(), d)
+            sc = torch.remainder(S[:, 1].to(wide).double(), d)
             phase = (2.0 * math.pi / d) * (
                 sr[:, None, None] * ky[None, :, None] + sc[:, None, None] * kx[None, None, :]
             )
-            phase = torch.remainder(phase, 2.0 * math.pi).float()
+            phase = torch.remainder(phase, 2.0 * math.pi).float().to(device)
             aligned = Y * torch.polar(torch.ones_like(phase), phase)
             aligned = aligned * ((a / output_pixel) ** 2)
 
             grid = torch.zeros((len(Y), p, p // 2 + 1), dtype=torch.complex64, device=device)
-            rows = torch.remainder(ky.long(), p)
+            rows = torch.remainder(ky.long(), p).to(device)
             grid[:, rows, : d // 2 + 1] = aligned
 
             effective_ctf = C.clone()
@@ -119,8 +122,8 @@ def accumulate_half(batches, padded_size: int, output_pixel: float, symmetry: np
                     fourier_radius_cutoff=float(d // 2 - 1),
                 )
                 alpha = 1.0 if cubic_collapse else (1.0 / len(group_f64))
-                numerator.add_(gn.to(torch.complex128), alpha=alpha)
-                denominator.add_(gd.to(torch.float64), alpha=alpha)
+                numerator.add_(gn.to(wide).to(torch.complex128), alpha=alpha)
+                denominator.add_(gd.to(wide).to(torch.float64), alpha=alpha)
 
     if cubic_collapse:
         numerator, denominator = symmetrize_halfspace_cubic_exact(
@@ -235,8 +238,9 @@ def estimate_half_shell_noise_variance_parts(
     """Accumulate per-half residual shell power `(num_sh, den_sh)` in FP64 (strictly single-half)."""
     p = int(reference.shape[0])
     n_shells = size // 2 + 1
-    num_sh = torch.zeros((n_shells,), dtype=torch.float64, device=device)
-    den_sh = torch.zeros((n_shells,), dtype=torch.float64, device=device)
+    wide = fp64_device(device)
+    num_sh = torch.zeros((n_shells,), dtype=torch.float64, device=wide)
+    den_sh = torch.zeros_like(num_sh)
 
     for batch in batches():
         Y, R, S, C = (batch[k] for k in ("Y", "R", "S", "C"))
@@ -249,17 +253,18 @@ def estimate_half_shell_noise_variance_parts(
         flat, kx, ky = compact_disk(d, radius, device)
         coords = torch.stack((kx, ky), dim=-1).long()
         compact = Y.flatten(1)[:, flat] * ((a / output_pixel) ** 2)
+        shifts = S.to(wide).double()
         phi = (2.0 * math.pi / d) * (
-            S[:, 0:1].double() * ky[None, :].double() + S[:, 1:2].double() * kx[None, :].double()
+            shifts[:, 0:1] * ky[None, :].to(wide) + shifts[:, 1:2] * kx[None, :].to(wide)
         )
-        y_aligned = compact * torch.polar(torch.ones_like(phi), phi).to(torch.complex64)
+        y_aligned = compact * torch.polar(torch.ones_like(phi), phi).to(torch.complex64).to(device)
         scale = p * output_pixel / (d * a)
         r_scaled = (scale * R).contiguous()
         s_proj = project_fourier(reference, r_scaled, coords)
         ctf_v = evaluate_ctf(C, coords, d).to(torch.float32)
-        res2 = (y_aligned - s_proj * ctf_v).abs().square().to(torch.float64)
-        beta = torch.where((kx == 0) & (ky == 0), 0.0, 2.0).to(torch.float64)
-        sh_k = _physical_shell_index(kx, ky, d, a, size, output_pixel)
+        res2 = (y_aligned - s_proj * ctf_v).abs().square().to(wide).double()
+        beta = torch.where((kx == 0) & (ky == 0), 0.0, 2.0).to(wide).double()
+        sh_k = _physical_shell_index(kx, ky, d, a, size, output_pixel).to(wide)
         num_sh.scatter_add_(0, sh_k, (res2 * beta[None, :]).sum(dim=0))
         den_sh.scatter_add_(0, sh_k, beta * float(len(Y)))
     return num_sh, den_sh
@@ -313,6 +318,12 @@ def _accumulate_soft_batch_general(
     cubic_collapse: bool,
 ) -> None:
     """Exact shift-mixture-weighted whitened soft M-step for CPU, multi-optics, or oversampled batches."""
+    if y_compact.device.type == "mps":
+        # Non-native sampling uses the upstream FP64 reference scatter.
+        y_compact, r_base, s_base, ctf_batch, cone, shifts, kx, ky, inv_nu_k = (
+            x.cpu() for x in (y_compact, r_base, s_base, ctf_batch, cone, shifts, kx, ky, inv_nu_k)
+        )
+        post = {k: v.cpu() if torch.is_tensor(v) else v for k, v in post.items()}
     n_idx_all, r_slot_all = torch.nonzero(post["active_rot"], as_tuple=True)
     if n_idx_all.numel() == 0:
         return
@@ -428,10 +439,11 @@ def refine_stage(
             soft_mstep_gpu = partial(_native_call, soft_mstep_gpu)
 
     cone, log_w = build_bcc_so3_cone_grid(angle_step, 2.0 * angle_step, device=device)
+    wide = fp64_device(device)
     group_f64 = (
-        torch.as_tensor(symmetry, dtype=torch.float64, device=device)
+        torch.as_tensor(symmetry, dtype=torch.float64, device=wide)
         if symmetry is not None
-        else torch.eye(3, dtype=torch.float64, device=device)[None]
+        else torch.eye(3, dtype=torch.float64, device=wide)[None]
     )
     if len(group_f64) > 1 and len(cone) > 1:
         cone, log_w, _ = deduplicate_local_cone_under_symmetry(
@@ -441,8 +453,8 @@ def refine_stage(
     active_group = group_f64[:1].to(torch.float32) if cubic_collapse else group_f64.to(torch.float32)
 
     use_soft_mstep = bool(accumulate_soft and posterior_mode == "soft")
-    numerator = torch.zeros((p, p, p // 2 + 1), dtype=torch.complex128, device=device) if use_soft_mstep else None
-    denominator = torch.zeros((p, p, p // 2 + 1), dtype=torch.float64, device=device) if use_soft_mstep else None
+    numerator = torch.zeros((p, p, p // 2 + 1), dtype=torch.complex128, device=wide) if use_soft_mstep else None
+    denominator = torch.zeros((p, p, p // 2 + 1), dtype=torch.float64, device=wide) if use_soft_mstep else None
     delta_grid = _defocus_grid_from_args(defocus_range, defocus_step, device) if defocus_polish else None
     deflator_cache: dict[tuple[int, float, int], AnnularMicelleDeflator] = {}
 

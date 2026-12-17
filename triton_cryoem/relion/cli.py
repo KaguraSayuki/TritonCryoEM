@@ -25,6 +25,8 @@ from .star_io import atomic_text, build_point_group_symmetry
 def run_job(args, unknown) -> None:
     devices = resolve_devices(getattr(args, "devices", None), args.device)
     for target in devices:
+        if target.type == "mps" and not torch.backends.mps.is_available():
+            raise ValueError("Apple GPU unavailable")
         if target.type == "cuda" and (
             not torch.cuda.is_available()
             or (target.index is not None and target.index >= torch.cuda.device_count())
@@ -192,7 +194,10 @@ def main(argv=None) -> int:
     parser.add_argument("--blind_class2d_epochs", type=int, default=10, help="Stage 0 epochs inside --mode blind")
     parser.add_argument("--blind_abinitio_iterations", type=int, default=30, help="Phase 1 Ab-Initio updates inside --mode blind")
 
-    default_dev = os.environ.get("TRITON_CRYOEM_DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
+    default_dev = os.environ.get("TRITON_CRYOEM_DEVICE")
+    if default_dev is None:
+        default_dev = "cuda" if torch.cuda.is_available() else (
+            "mps" if torch.backends.mps.is_available() else "cpu")
     parser.add_argument("--device", default=default_dev)
     parser.add_argument("--devices", help="All GPUs with auto, or a comma-separated list such as cuda:0,cuda:1 or cpu,cpu; overrides --device")
 

@@ -330,6 +330,10 @@ def fold_poses_to_asymmetric_unit(
     if shape[-2:] != (3, 3):
         raise ValueError("Expected [..., 3, 3]")
     dtype, device = R.dtype, R.device
+    if device.type == "mps":
+        # Keep a reproducible FP64 tie break for equivalent orientations.
+        anchor_cpu = None if R_anchor is None else R_anchor.cpu()
+        return fold_poses_to_asymmetric_unit(R.cpu(), G.cpu(), anchor_cpu, tie_tol=tie_tol).to(device)
     tol = (2e-12 if dtype == torch.float64 else 2e-6) if tie_tol is None else tie_tol
     if tol <= 0:
         raise ValueError("tie_tol must be positive")
@@ -391,6 +395,12 @@ def deduplicate_local_cone_under_symmetry(
         raise ValueError("One log weight per cone pose is required")
     if angle_tol < 0 or weight_mode not in ("sum", "mean"):
         raise ValueError("Invalid tolerance or weight_mode")
+    if Q_cone.device.type == "mps":
+        result = deduplicate_local_cone_under_symmetry(
+            R_n.cpu(), Q_cone.cpu(), log_w.cpu(), G.cpu(),
+            angle_tol=angle_tol, weight_mode=weight_mode,
+        )
+        return tuple(value.to(Q_cone.device) for value in result)
     P = R_n.double() @ Q_cone.double()
     group = G.to(device=P.device, dtype=torch.float64)
     limit = 8.0 * (math.sin(angle_tol / 2.0) ** 2)
@@ -506,9 +516,9 @@ def detect_point_group_cross_half(
         raise ValueError("Invalid search/calibration parameters")
 
     rng = np.random.default_rng(seed)
-    dev = V_halfA.device
-    A = V_halfA.to(torch.complex128)
-    B = V_halfB.to(torch.complex128)
+    dev = torch.device("cpu") if V_halfA.device.type == "mps" else V_halfA.device
+    A = V_halfA.to(device=dev, dtype=torch.complex128)
+    B = V_halfB.to(device=dev, dtype=torch.complex128)
 
     z, y, x = np.meshgrid(
         np.arange(-D // 2, D // 2),
