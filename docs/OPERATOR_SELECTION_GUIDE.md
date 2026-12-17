@@ -1,8 +1,8 @@
 # TritonCryoEM Workflow & Operator Selection Guide
 
-**[中文版算子选型指南 (OPERATOR_SELECTION_GUIDE_ZH.md)](OPERATOR_SELECTION_GUIDE_ZH.md) | [Main README](../README.md) | [Version Roadmap](ROADMAP.md)**
+**[中文版算子选型指南 (OPERATOR_SELECTION_GUIDE_ZH.md)](OPERATOR_SELECTION_GUIDE_ZH.md) | [Active Operators (v0.2.3)](V023_ACTIVE_OPERATORS.md) | [RELION Bridge](RELION_BRIDGE.md) | [Main README](../README.md) | [Version Roadmap](ROADMAP.md)**
 
-This guide helps structural biologists and cryo-EM developers choose the right `TritonCryoEM` (`v0.2.1`) GPU operators, precision settings, and `triton-cryoem-relion` CLI modes for real macromolecular workloads—across both **AMD ROCm** and **NVIDIA CUDA** with identical Python code.
+This guide helps structural biologists and cryo-EM developers choose the right `TritonCryoEM` (`v0.2.3`) GPU operators, precision settings, and `triton-cryoem-relion` CLI modes (`class2d`, `abinitio`, `global`, `refine`, `reconstruct`, `blind`, and `--external_reconstruct`) for real macromolecular workloads—across both **AMD ROCm** and **NVIDIA CUDA** with identical Python code.
 
 > [!NOTE]
 > **Score-Sign Convention Check (Residuals vs. Log-Likelihood):**
@@ -15,9 +15,9 @@ This guide helps structural biologists and cryo-EM developers choose the right `
 
 | Sample Class | Ab-Initio (Zero Prior) | Global / Semi-Global Pose Search | Local `Refine3D` + `CtfRefine` | Final 3D Reconstruction | Multi-GPU Axis (`distributed.py`) |
 |---|---|---|---|---|---|
-| **Large / Medium Soluble & Symmetric Complexes**<br>*(> 250 kDa – Multi-MDa: 80S Ribosome, Apoferritin, GroEL)* | `triton-cryoem-relion --mode abinitio`<br>or `run_ab_initio_reconstruction` (`64³ → 128³` Fourier SGD, `super_fibonacci_so3`) + `detect_symmetry_from_c1` | `triton_estep_pose_search_v2` (shared `M ≤ 256–512` bank) or `search_pose_bank(..., method="exhaustive")` with `build_uniform_so3_grid(..., symmetry=...)` | `refinement_v2`: `triton_estep_local_cone` (`0.32°` BCC) + `select_posterior_topk` + `triton_refine_defocus_1d` (`--defocus_polish 1`) | `InVRAMAccumulator` (`FP64`) + `accumulate_whitened_soft_mstep_batch` / `triton_mstep_backproject_v2` + `1.5×` oversampling (`unfiltered_real_map` `sinc²`) or `symmetrize_halfspace_cubic_exact` (`O`/`T_cubic`) | **Particle-sharded Batch-EM**: `distributed_estep_local_cone` + `distributed_gold_standard_mstep(compact_active_sphere=True)` once per pass |
-| **Small `C1` Soluble Proteins**<br>*(< 100 kDa: 35–80 kDa Kinases, Monomers)* | `run_ab_initio_reconstruction` (`coarse_search_method="polar_fft"`, dense $S^2$ frames) | `PolarRingScorer` + `score_online_lse` (`V = 4,096–16,384`, `A = 256`, `FP16` WMMA; pair with `PolarTranslationFTK` via `.score()` if shifts are wide) | Once inside `< 3°` basin: switch to `triton_estep_local_cone` (`0.32°`) + `triton_refine_defocus_1d` | Feed `score_online_lse` `Top-16` weights into `triton_mstep_backproject_v2` + `wiener_reconstruct_3d` (or `reconstruct_whitened_wiener`) | **Pose-sharded Online-LSE**: `distributed_pose_sharded_score_fn` wrapping `PolarRingScorer.score_online_lse` (`O(G·N·B)` KB) + centralized M-step |
-| **Membrane Proteins in Micelles / Nanodiscs**<br>*(~100–180 kDa: GPCRs, Channels, Transporters)* | `run_ab_initio_reconstruction` with radially whitened spectra (`coarse_search_method="polar_fft"` for small targets) | **E-step only**: `build_annular_nuisance_projector` (`16–50 Å` `active_annuli`) + radial whitening (`~4.5 Å`), then `PolarRingScorer` or `triton_estep_pose_search_v2` | **E-step only** micelle-deflated + whitened `y_compact` into `triton_estep_local_cone` + `triton_refine_defocus_1d` | **M-step on unmodified spectra**: `triton_mstep_backproject_v2` (or `accumulate_whitened_soft_mstep_batch`) + `wiener_reconstruct_3d` on raw `y` | **Particle-sharded Batch-EM**: `distributed_gold_standard_mstep(compact_active_sphere=True)` on unmodified raw spectra |
+| **Large / Medium Soluble & Symmetric Complexes**<br>*(> 250 kDa – Multi-MDa: 80S Ribosome, Apoferritin, GroEL)* | `triton-cryoem-relion --mode blind` (or `--mode class2d` → `--mode abinitio`)<br>or `run_ab_initio_reconstruction` (`64³ → 128³` Fourier SGD, `super_fibonacci_so3`) + `detect_symmetry_from_c1` | `triton-cryoem-relion --mode global` (`PolarRingScorer`), `triton_estep_pose_search_v2` (shared `M ≤ 256–512`), or `search_pose_bank(..., method="auto")` (`cached_v2` / `wmma_v2`) with `build_uniform_so3_grid(..., symmetry=...)` | `refinement_v2`: `triton_estep_local_cone_rescorable(paired_shifts=True)` (`0.32°` BCC) + `select_posterior_topk` + `triton_refine_defocus_1d(method="paired")` (`--defocus_polish 1`) | `InVRAMAccumulator` (`FP64`) + `local_mstep` / `accumulate_whitened_soft_mstep_batch` / `triton_mstep_backproject_v2` + `1.5×` oversampling (`unfiltered_real_map`) + `postprocess_half_maps` (`--postprocess`) or `symmetrize_halfspace_cubic_exact` (`O`/`T_cubic`) | **Particle-sharded Batch-EM**: `distributed_estep_local_cone` + `distributed_gold_standard_mstep(compact_active_sphere=True)` once per pass |
+| **Small `C1` Soluble Proteins**<br>*(< 100 kDa: 35–80 kDa Kinases, Monomers)* | `triton-cryoem-relion --mode class2d` (`PolarClass2DNormal`) + `run_ab_initio_reconstruction` (`coarse_search_method="polar_fft"`, dense $S^2$ frames) | `triton-cryoem-relion --mode global` or `PolarRingScorer` + `score_online_lse` (`V = 4,096–16,384`, `A = 256`, `FP16` WMMA; pair with `PolarTranslationFTK` via `.score()` if shifts are wide) | Once inside `< 3°` basin: switch to `triton_estep_local_cone_rescorable(paired_shifts=True)` (`0.32°`) + `triton_refine_defocus_1d(method="paired")` | Feed `score_online_lse` `Top-16` weights into `global_mstep` (`_mstep.py`) / `triton_mstep_backproject_v2` + `wiener_reconstruct_3d` (or `reconstruct_whitened_wiener`) + `postprocess_half_maps` | **Pose-sharded Online-LSE**: `distributed_pose_sharded_score_fn` wrapping `PolarRingScorer.score_online_lse` (`O(G·N·B)` KB) + centralized M-step |
+| **Membrane Proteins in Micelles / Nanodiscs**<br>*(~100–180 kDa: GPCRs, Channels, Transporters)* | `triton-cryoem-relion --mode blind --micelle auto` or `run_ab_initio_reconstruction` with radially whitened spectra (`diagnose_micelle_spectrum`) | **E-step only**: `triton_cryoem.micelle.AnnularMicelleDeflator` (`16–50 Å`, GPU/CPU) + radial whitening (`~4.5 Å`) (`--micelle on`), then `PolarRingScorer` or `triton_estep_pose_search_v2` | **E-step only**: `AnnularMicelleDeflator.deflate_scores(...)` + per-half `build_half_solvent_mask` & `compute_gold_standard_wiener_filter` (`--solvent_mask auto`) + `triton_estep_local_cone_rescorable` + `triton_refine_defocus_1d(method="paired")` | **M-step on unmodified spectra**: `triton_mstep_backproject_v2` / `accumulate_whitened_soft_mstep_batch` on raw `y` + `postprocess_half_maps` (Chen 2013) | **Particle-sharded Batch-EM**: `distributed_gold_standard_mstep(compact_active_sphere=True)` on unmodified raw spectra |
 | **Viral Capsids & High-Defocus Wide Boxes**<br>*(D = 512³ – 1024³)* | `run_ab_initio_reconstruction` (`stage_box_sizes=(64, 128)`, `symmetry="I"` / `"O"`) | `triton_estep_pose_search_v2` (`0` 4D buffer) + `fold_poses_to_asymmetric_unit` / `filter_so3_fundamental_domain` (`12×/24×/60×` fewer views) | `triton_estep_local_cone` + `deduplicate_local_cone_under_symmetry` + `triton_refine_defocus_1d` | `triton_mstep_backproject_v2` (`7.54 GiB` at `1024³`) + `1.5×` oversampling (`unfiltered_real_map`) + `symmetrize_volume_fourier` / `symmetrize_halfspace_cubic_exact` | **Particle-sharded with `ActiveFourierSphere`**: `distributed_gold_standard_mstep(compact_active_sphere=True)` (or `DevicePool` across GPUs for `1024³`) |
 
 ---
@@ -51,12 +51,14 @@ triton-cryoem-relion --in_parts Select/job001/particles.star \
   --abinitio_box_size 128 --abinitio_global_rotations 1024 \
   --iterations 60 --devices auto
 
-# Step 2 + 3: Multi-scale Refine3D + 1D CtfRefine + 1.5x oversampled final map
+# Step 2 + 3: Multi-scale Refine3D (paired cone/defocus, per-half solvent mask, Chen 2013 postprocess)
 triton-cryoem-relion --in_parts External/job002_abinitio/run_data.star \
   --in_3dref External/job002_abinitio/run_class001.mrc \
-  --o External/job003_refine/ --mode refine --sym C1 \
+  --o External/job003_refine/ --mode refine --sym auto \
   --resolutions 20,10,5,0 --angle_step 3.0 --shift_step 1.5 \
-  --defocus_polish 1 --oversample 1.5 --devices auto
+  --paired_cone 1 --defocus_polish 1 --defocus_method paired \
+  --solvent_mask auto --oversample 1.5 --postprocess --devices auto
+# Or run Stage 0 -> Ab-Initio -> Global -> Refine -> PostProcess end-to-end with `--mode blind` (see RELION_BRIDGE.md).
 ```
 
 ```python
@@ -210,39 +212,40 @@ vol_real = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 Disordered detergent micelles scatter several-fold more strongly than transmembrane helices across **`16–50 Å`** (`~0.02–0.0625 Å⁻¹`), and aliphatic lipid tails create a pronounced noise ring around **`~4.5 Å`**. Naive least-squares alignment aligns particles to the smooth, slightly off-center micelle blob rather than the asymmetric protein core.
 
 ### Step-by-Step Operator Pairing (E-Step Deflation vs. Raw M-Step)
-1. **Build Annular Nuisance Projector + Radial Whitening (`triton_cryoem.math_tools`):**
-   - Compute 2D radial noise variance `nu_h(r)` (capturing the `~4.5 Å` lipid/alkyl peak) and set `precision = 1.0 / nu_h(r)`.
-   - Label concentric Fourier shells (`annulus`) and select `active_annuli` covering **strictly the `16–50 Å` micelle shells** (leaving `< 16 Å` transmembrane helix & side-chain signals untouched).
-   - Call `build_annular_nuisance_projector(kxy, annulus, precision, ctf=ctf_k, active_annuli=micelle_shells)`. The resulting `AnnularProjector` constructs $\Pi = I - Q Q^T$ over 5 Friedel-respecting low-order modes (`1`, `i kx`, `i ky`, `kx² - ky²`, `2 kx ky`) representing centered and slightly shifted disordered micelle halos.
-2. **Apply During E-Step Orientation Scoring Only:**
-   - Deflate observations via `proj.deflate_observations(y_obs)` (or pass `projectors=[...]` into `score_defocus_fiber_rank23`, which subtracts `proj.removed_energy(residual)`), and pass radial whitening weights `1.0 / nu_h(r)` into `triton_estep_local_cone` (for local refinement) or `PolarRingScorer.score_online_lse` (for global/small targets).
+1. **Production GPU/CPU Annular Micelle Deflation & Spectral Diagnosis (`triton_cryoem.micelle`, `triton-cryoem-relion --micelle auto|on`):**
+   - Call `diagnose_micelle_spectrum(obs, fov)` to detect elevated `16–50 Å` micelle halo power (`P(35 Å) / P(8 Å) >= 2.5`) and the `~4.5 Å` alkyl/lipid ring blindly.
+   - Instantiate `AnnularMicelleDeflator(V_ref, kx, ky, w_k, d0=D0, fov=D0 * apix, band_A=(16.0, 50.0))` (promoted to core `triton_cryoem.micelle` in `v0.2.3`; CPU FP64 reference remains in `triton_cryoem.math_tools.build_annular_nuisance_projector`). It constructs Friedel-real Rank-5 orthonormal shell bases (`{1, u²-v², 2uv}` even + `{i u, i v}` odd) without SVD and subtracts exact nuisance energy on `16–50 Å` shells while keeping `< 16 Å` transmembrane helix & side-chain signals untouched.
+2. **Apply During E-Step Orientation Scoring + Per-Half Gold-Standard Masking Only:**
+   - Pass base cone residuals into `deflator.deflate_scores(d_scores, y_compact, r_base, s_base, ctf, q_cone, shift_off)` (with `concurrent=True` inside multi-stream `DevicePool` workers to avoid per-stream BLAS workspaces), paired with per-half radial noise whitening `1.0 / nu_h(r)`.
+   - Between passes, isolate each half's reference with `triton_cryoem.postprocess.build_half_solvent_mask`, `compute_gold_standard_wiener_filter`, and `apply_mask_and_wiener` (or CLI `--micelle auto --solvent_mask auto --postprocess`).
 3. **Reconstruct Final 3D Map on Unmodified Particle Spectra:**
-   - Run M-step (`triton_mstep_backproject_v2` + `wiener_reconstruct_3d`, or `accumulate_whitened_soft_mstep_batch`) using the **raw unmodified particle spectra `y_raw`** and the E-step-aligned poses/weights. Never backproject micelle-deflated spectra, or low-to-medium frequency transmembrane helix density will be attenuated.
+   - Run M-step (`accumulate_whitened_soft_mstep_batch` / `triton_mstep_backproject_v2` + `wiener_reconstruct_3d`) using the **raw unmodified particle spectra `y_raw`** and the E-step-aligned poses/weights, then finish with Chen (2013) `postprocess_half_maps`. Never backproject micelle-deflated spectra, or low-to-medium frequency transmembrane helix density will be attenuated.
    - Measured result on `EMPIAR-10786` (`NK1R–miniGs/q70`, 24,000 particles): **`3.712 Å`** (`CC = 0.947` vs. `EMD-24572`, `+28.6%` 3D SSNR under perturbed-pose alignment).
 
 ```python
-import numpy as np
 import torch
-from triton_cryoem.math_tools import build_annular_nuisance_projector
-from triton_cryoem import triton_mstep_backproject_v2, wiener_reconstruct_3d
+from triton_cryoem import (
+    AnnularMicelleDeflator,
+    diagnose_micelle_spectrum,
+    triton_estep_local_cone_rescorable,
+    triton_mstep_backproject_v2,
+    wiener_reconstruct_3d,
+)
 
-# --- Step 1 & 2 (E-step only): Annular micelle deflation + radial whitening ---
-# kxy_np: [K, 2] (kx, ky), shell_np: [K] integer shells, inv_nu_np: [K] = 1.0 / nu_h(r)
-# Select shells strictly in d in [16 A, 50 A]: r_low <= shell <= r_high
-micelle_shells = {int(s) for s in np.unique(shell_np) if r_low <= s <= r_high}
-y_deflated_np = np.empty_like(y_obs_np)  # [N, K] complex64/128
-for i in range(len(y_obs_np)):
-    proj = build_annular_nuisance_projector(
-        kxy_np,
-        shell_np,
-        inv_nu_np,
-        ctf=ctf_2d_np[i],
-        active_annuli=micelle_shells,
+# --- Step 1 & 2 (E-step only): Blind diagnosis + Friedel-real Rank-5 micelle deflation ---
+diag = diagnose_micelle_spectrum(particles_raw_gpu, fov=D0 * apix)
+deflator = AnnularMicelleDeflator(
+    V_ref, kx, ky, w_k, d0=D0, fov=D0 * apix, band_A=(16.0, 50.0)
+)
+d_scores, _ = triton_estep_local_cone_rescorable(
+    V_ref, y_compact, r_base, s_base, ctf_params_gpu,
+    q_cone, shift_off, kx, ky, w_k, d0=D0, paired_shifts=True,
+)
+if diag["micelle_detected"]:
+    d_scores = deflator.deflate_scores(
+        d_scores, y_compact, r_base, s_base, ctf_params_gpu, q_cone, shift_off
     )
-    y_deflated_np[i] = proj.deflate_observations(y_obs_np[i])
-
-# Pass `torch.from_numpy(y_deflated_np).cuda()` + `w_k = beta_k * inv_nu_k` to
-# `triton_estep_local_cone` (or `PolarRingScorer.score_online_lse`) to align `R_best`, `S_best`.
+# Select R_best, S_best (or Top-K soft posterior weights) from d_scores.
 
 # --- Step 3 (M-step): Reconstruct strictly from UNMODIFIED raw particle spectra! ---
 G_num, G_den = triton_mstep_backproject_v2(
@@ -281,10 +284,10 @@ Unfused `[N, M, D, H]` 4D slice buffers hit `64.2 GiB` at `512³` (`N = 1024, M 
 
 | Operator | Pose Structure & Centers | Memory Footprint | When to Choose |
 |---|---|---|---|
-| **`triton_estep_local_cone`** (`refinement_v2.py`) | Per-particle centers `R_base [N, 3, 3]` × shared local cone `Q_cone [M_rot, 3, 3]` × `shift_Offsets_d0` | `0` 4D buffer; in-register `[M_shift, BLOCK_K]` | **Default for all `Refine3D` local searches** (`< 12°` cones down to `0.32°`), and Stage-2 local refinement inside `run_ab_initio_reconstruction`. |
-| **`triton_estep_pose_search_v2`** (`kernels.py`) | Shared pose bank `rotations [M, 3, 3]` (`[M, 2, K]` slices + `[N, 3, K]` particle features) | `O(NK + MK)` (`486 MiB` at `D=320, N=1024, M=64`) | **Shared moderate pose banks (`M ≤ 256–512`)** with arbitrary non-ring poses (e.g., coarse `Ab-Initio` chunks, wide boxes `512³–1024³`). |
-| **`score_shared_rotations_fp16_gemm`** (`polar_ring_fft.py`) | Large shared arbitrary rotation bank `rotations [J, 3, 3]` without full $SO(2)$ ring fibers | Scaled `FP16` `[N*Q, 2K] @ [2K, J]` + interval FP32 rescore | **Large arbitrary shared rotation banks** (`J ≫ 512`) over sparse/custom coordinate lists (`coords`) where an $S^2 \times SO(2)$ ring factorization is not used (`method="fp16_gemm"`). |
-| **`PolarRingScorer.score_online_lse`** (`polar_ring_fft.py`) | Global / semi-global $S^2 \times SO(2)$ rings (`V` views × `A` in-plane angles) | **`0.914 GB` (`FP16`)** at `V = 16,384, A = 256` | **Any global or dense $SO(3)$ search** (`V · A ≥ 10⁴`, e.g., `< 100 kDa` monomers, blind `Ab-Initio` reset); `26.3×` faster pure scoring than Cartesian `FP16` GEMM. |
+| **`triton_estep_local_cone_rescorable` / `triton_estep_local_cone`** (`refinement_v2.py` + `_refinement_kernels.py`) | Per-particle centers `R_base [N, 3, 3]` × shared local cone `Q_cone [M_rot, 3, 3]` × paired symmetric `shift_Offsets_d0` | `0` 4D buffer; in-register `[M_shift, BLOCK_K]` (`paired_shifts=True` halves trig ops) | **Default for all `Refine3D` local searches** (`< 12°` cones down to `0.32°`), cross-CTF rescoring, and Stage-2 local refinement inside `run_ab_initio_reconstruction`. |
+| **`triton_estep_pose_search_v2`** (`kernels.py` / `_kernels_impl.py` + `_kernels_v2.py`) | Shared pose bank `rotations [M, 3, 3]` (`[M, 2, K]` slices + `[N, 3, K]` particle features) | `O(NK + MK)` (`486 MiB` at `D=320, N=1024, M=64`) | **Shared moderate pose banks (`M ≤ 256–512`)** with arbitrary non-ring poses (e.g., coarse `Ab-Initio` chunks, wide boxes `512³–1024³`). |
+| **`score_shared_rotations_fp16_gemm`** (`polar_ring_fft.py` + `_polar_extras.py`) | Large shared arbitrary rotation bank `rotations [J, 3, 3]` without full $SO(2)$ ring fibers | Scaled `FP16` `[N*Q, 2K] @ [2K, J]` + interval FP32 rescore | **Large arbitrary shared rotation banks** (`J ≫ 512`) over sparse/custom coordinate lists (`coords`) where an $S^2 \times SO(2)$ ring factorization is not used (`method="fp16_gemm"`, or `cached_v2` / `wmma_v2` via `search_pose_bank`). |
+| **`PolarRingScorer.score_online_lse`** (`polar_ring_fft.py` + `_polar_kernels.py` + `_polar_row_topk.py`) | Global / semi-global $S^2 \times SO(2)$ rings (`V` views × `A` in-plane angles) | **`0.914 GB` (`FP16`)** at `V = 16,384, A = 256` | **Any global or dense $SO(3)$ search** (`V · A ≥ 10⁴`, e.g., `< 100 kDa` monomers, blind `Ab-Initio` / `--mode global`); exact 4Q+rFFT row-max Top-16 and `26.3×` faster pure scoring than Cartesian `FP16` GEMM. |
 
 ### 6.2 M-Step 3D Backprojection Crossover (`V2` CSR Gather vs. `V1` Atomic Scatter)
 

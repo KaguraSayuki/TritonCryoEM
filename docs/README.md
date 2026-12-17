@@ -9,6 +9,7 @@
 - **`v0.2.3` Active Operators & Experimental Ledger**
   - [Mathematical Implementation of the Active Operators](V023_ACTIVE_OPERATORS.md) — Equations, implementation details and benchmarks for eight processing steps.
   - [当前活跃算子数学实现](V023_ACTIVE_OPERATORS_ZH.md) — 八组算子的公式、实现细节与实验结果。
+  - [Derivations for the Active Operators](V023_DERIVATIONS.md) — Concise derivations for Op-2 centering, Op-5 gradient support, Op-3/Op-6 search, Op-8 back-projection, and quantization checks.
   - [数学符号对照表 / Mathematical notation](V023_OPERATOR_NOTATION.md)
 - **RELION 3.0 / 3.1 / 4 / 5 Bridge · RELION 桥接指南**
   - [`RELION_BRIDGE.md`](RELION_BRIDGE.md) — Drop-in `triton-cryoem-relion` guide covering `class2d`, `abinitio`, `global`, `refine` (soft posterior, whitening, micelle deflation, paired CtfRefine, Chen 2013 PostProcess), `reconstruct`, `blind`, and the official `--external_reconstruct` hook (English).

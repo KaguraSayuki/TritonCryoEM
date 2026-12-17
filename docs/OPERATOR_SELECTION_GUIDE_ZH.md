@@ -1,8 +1,8 @@
 # TritonCryoEM 流程与算子选型指南
 
-**[English Guide (OPERATOR_SELECTION_GUIDE.md)](OPERATOR_SELECTION_GUIDE.md) | [项目主页 (../README_ZH.md)](../README_ZH.md) | [版本路线图 (ROADMAP_ZH.md)](ROADMAP_ZH.md)**
+**[English Guide (OPERATOR_SELECTION_GUIDE.md)](OPERATOR_SELECTION_GUIDE.md) | [v0.2.3 活跃算子文档](V023_ACTIVE_OPERATORS_ZH.md) | [RELION 桥接指南](RELION_BRIDGE_ZH.md) | [项目主页 (../README_ZH.md)](../README_ZH.md) | [版本路线图 (ROADMAP_ZH.md)](ROADMAP_ZH.md)**
 
-本指南面向结构生物学用户与冷冻电镜算子开发者，按**真实蛋白质样品类型与端到端处理流程**给出 `TritonCryoEM`（`v0.2.1`）各阶段的最优 GPU 算子、精度配置与 `triton-cryoem-relion` 命令行模式——同一套纯 Python 源码无需任何修改即可运行于 **AMD ROCm** 与 **NVIDIA CUDA**。
+本指南面向结构生物学用户与冷冻电镜算子开发者，按**真实蛋白质样品类型与端到端处理流程**给出 `TritonCryoEM`（`v0.2.3`）各阶段的最优 GPU 算子、精度配置与 `triton-cryoem-relion` 命令行模式（`class2d`、`abinitio`、`global`、`refine`、`reconstruct`、`blind` 及 `--external_reconstruct`）——同一套纯 Python 源码无需任何修改即可运行于 **AMD ROCm** 与 **NVIDIA CUDA**。
 
 > [!NOTE]
 > **打分符号约定提醒（残差平方 vs. 对数似然）：**
@@ -15,9 +15,9 @@
 
 | 样品类型 | 零先验从头建模（`Ab-Initio`） | 全局 / 半全局姿态搜索 | 局部 `Refine3D` + `CtfRefine` | 最终三维重构 | 多卡并行轴（`distributed.py`） |
 |---|---|---|---|---|---|
-| **大中型可溶性复合物与对称组装体**<br>*（> 250 kDa 至数 MDa：80S 核糖体、铁蛋白、分子伴侣 GroEL）* | `triton-cryoem-relion --mode abinitio`<br>或 `run_ab_initio_reconstruction`（`64³ → 128³` 频域 SGD，`super_fibonacci_so3`）+ `detect_symmetry_from_c1` | `triton_estep_pose_search_v2`（共享库 `M ≤ 256–512`）或 `search_pose_bank(..., method="exhaustive")` 配合 `build_uniform_so3_grid(..., symmetry=...)` | `refinement_v2`：`triton_estep_local_cone`（`0.32°` BCC 锥）+ `select_posterior_topk` + `triton_refine_defocus_1d`（`--defocus_polish 1`） | `InVRAMAccumulator`（`FP64`）+ `accumulate_whitened_soft_mstep_batch` / `triton_mstep_backproject_v2` + `1.5×` 超采样（`unfiltered_real_map` `sinc²` 校正）或 `symmetrize_halfspace_cubic_exact`（`O`/`T_cubic`） | **按颗粒分片 Batch-EM**：`distributed_estep_local_cone` + 每整轮执行一次 `distributed_gold_standard_mstep(compact_active_sphere=True)` |
-| **小分子量 `C1` 可溶性蛋白**<br>*（< 100 kDa：35–80 kDa 激酶、单体蛋白）* | `run_ab_initio_reconstruction`（`coarse_search_method="polar_fft"`，高密度 $S^2$ 方向） | `PolarRingScorer` + `score_online_lse`（`V = 4,096–16,384`，`A = 256`，`FP16` WMMA；宽平移时经 `.score()` 配 `PolarTranslationFTK`） | 进入 `< 3°` 收敛盆地后切换至 `triton_estep_local_cone`（`0.32°`）+ `triton_refine_defocus_1d` | 将 `score_online_lse` 的 `Top-16` 权重直接送入 `triton_mstep_backproject_v2` + `wiener_reconstruct_3d`（或 `reconstruct_whitened_wiener`） | **按姿态分片 Online-LSE**：`distributed_pose_sharded_score_fn` 封装 `PolarRingScorer.score_online_lse`（`O(G·N·B)` KB 通信）+ 主卡集中 M-step |
-| **去垢剂胶束 / 纳米盘膜蛋白**<br>*（~100–180 kDa：GPCR、离子通道、转运蛋白）* | 经径向白化处理后的 `run_ab_initio_reconstruction`（小目标选用 `coarse_search_method="polar_fft"`） | **仅在 E-step 启用**：`build_annular_nuisance_projector`（`16–50 Å` `active_annuli`）+ 径向白化（`~4.5 Å`），再调用 `PolarRingScorer` 或 `triton_estep_pose_search_v2` | **仅向 E-step 传入**胶束扣除并白化的 `y_compact`，调用 `triton_estep_local_cone` + `triton_refine_defocus_1d` | **M-step 必须使用未修改原始频谱**：对原始 `y` 执行 `triton_mstep_backproject_v2`（或 `accumulate_whitened_soft_mstep_batch`）+ `wiener_reconstruct_3d` | **按颗粒分片 Batch-EM**：基于未修改原始频谱执行 `distributed_gold_standard_mstep(compact_active_sphere=True)` |
+| **大中型可溶性复合物与对称组装体**<br>*（> 250 kDa 至数 MDa：80S 核糖体、铁蛋白、分子伴侣 GroEL）* | `triton-cryoem-relion --mode blind`（或 `--mode class2d` → `--mode abinitio`）<br>或 `run_ab_initio_reconstruction`（`64³ → 128³` 频域 SGD，`super_fibonacci_so3`）+ `detect_symmetry_from_c1` | `triton-cryoem-relion --mode global`（`PolarRingScorer`）、`triton_estep_pose_search_v2`（共享库 `M ≤ 256–512`）或 `search_pose_bank(..., method="auto")`（`cached_v2` / `wmma_v2`）配合 `build_uniform_so3_grid(..., symmetry=...)` | `refinement_v2`：`triton_estep_local_cone_rescorable(paired_shifts=True)`（`0.32°` BCC 锥）+ `select_posterior_topk` + `triton_refine_defocus_1d(method="paired")`（`--defocus_polish 1`） | `InVRAMAccumulator`（`FP64`）+ `local_mstep` / `accumulate_whitened_soft_mstep_batch` / `triton_mstep_backproject_v2` + `1.5×` 超采样（`unfiltered_real_map`）+ `postprocess_half_maps`（`--postprocess`）或 `symmetrize_halfspace_cubic_exact`（`O`/`T_cubic`） | **按颗粒分片 Batch-EM**：`distributed_estep_local_cone` + 每整轮执行一次 `distributed_gold_standard_mstep(compact_active_sphere=True)` |
+| **小分子量 `C1` 可溶性蛋白**<br>*（< 100 kDa：35–80 kDa 激酶、单体蛋白）* | `triton-cryoem-relion --mode class2d`（`PolarClass2DNormal`）+ `run_ab_initio_reconstruction`（`coarse_search_method="polar_fft"`，高密度 $S^2$ 方向） | `triton-cryoem-relion --mode global` 或 `PolarRingScorer` + `score_online_lse`（`V = 4,096–16,384`，`A = 256`，`FP16` WMMA；宽平移时经 `.score()` 配 `PolarTranslationFTK`） | 进入 `< 3°` 收敛盆地后切换至 `triton_estep_local_cone_rescorable(paired_shifts=True)`（`0.32°`）+ `triton_refine_defocus_1d(method="paired")` | 将 `score_online_lse` 的 `Top-16` 权重送入 `global_mstep`（`_mstep.py`）/ `triton_mstep_backproject_v2` + `wiener_reconstruct_3d`（或 `reconstruct_whitened_wiener`）+ `postprocess_half_maps` | **按姿态分片 Online-LSE**：`distributed_pose_sharded_score_fn` 封装 `PolarRingScorer.score_online_lse`（`O(G·N·B)` KB 通信）+ 主卡集中 M-step |
+| **去垢剂胶束 / 纳米盘膜蛋白**<br>*（~100–180 kDa：GPCR、离子通道、转运蛋白）* | `triton-cryoem-relion --mode blind --micelle auto` 或径向白化后的 `run_ab_initio_reconstruction`（`diagnose_micelle_spectrum`） | **仅在 E-step 启用**：`triton_cryoem.micelle.AnnularMicelleDeflator`（`16–50 Å`，GPU/CPU）+ 径向白化（`~4.5 Å`）（`--micelle on`），再调用 `PolarRingScorer` 或 `triton_estep_pose_search_v2` | **仅向 E-step 启用** `AnnularMicelleDeflator.deflate_scores(...)` + 半集独立 `build_half_solvent_mask` / `compute_gold_standard_wiener_filter`（`--solvent_mask auto`）+ `triton_estep_local_cone_rescorable` + `triton_refine_defocus_1d(method="paired")` | **M-step 必须使用未修改原始频谱**：对原始 `y` 执行 `triton_mstep_backproject_v2` / `accumulate_whitened_soft_mstep_batch` + `postprocess_half_maps`（Chen 2013） | **按颗粒分片 Batch-EM**：基于未修改原始频谱执行 `distributed_gold_standard_mstep(compact_active_sphere=True)` |
 | **病毒衣壳与高欠焦宽提取框**<br>*（D = 512³ – 1024³）* | `run_ab_initio_reconstruction`（`stage_box_sizes=(64, 128)`，`symmetry="I"` / `"O"`） | `triton_estep_pose_search_v2`（零 4D 切片缓存）+ `fold_poses_to_asymmetric_unit` / `filter_so3_fundamental_domain`（减少 `12×/24×/60×` 视角） | `triton_estep_local_cone` + `deduplicate_local_cone_under_symmetry` + `triton_refine_defocus_1d` | `triton_mstep_backproject_v2`（`1024³` 仅需 `7.54 GiB`）+ `1.5×` 超采样（`unfiltered_real_map`）+ `symmetrize_volume_fourier` / `symmetrize_halfspace_cubic_exact` | **按颗粒分片 + `ActiveFourierSphere`**：`distributed_gold_standard_mstep(compact_active_sphere=True)`（`1024³` 可配合 `DevicePool` 多卡分担） |
 
 ---
@@ -51,12 +51,14 @@ triton-cryoem-relion --in_parts Select/job001/particles.star \
   --abinitio_box_size 128 --abinitio_global_rotations 1024 \
   --iterations 60 --devices auto
 
-# 第二、三步：多尺度 Refine3D + 单颗粒一维 CtfRefine + 1.5x 超采样最终重构
+# 第二、三步：多尺度 Refine3D（配对局部锥/欠焦、半集独立软掩膜、Chen 2013 后处理）
 triton-cryoem-relion --in_parts External/job002_abinitio/run_data.star \
   --in_3dref External/job002_abinitio/run_class001.mrc \
-  --o External/job003_refine/ --mode refine --sym C1 \
+  --o External/job003_refine/ --mode refine --sym auto \
   --resolutions 20,10,5,0 --angle_step 3.0 --shift_step 1.5 \
-  --defocus_polish 1 --oversample 1.5 --devices auto
+  --paired_cone 1 --defocus_polish 1 --defocus_method paired \
+  --solvent_mask auto --oversample 1.5 --postprocess --devices auto
+# 或直接使用 `--mode blind` 一键串联 Stage 0 -> Ab-Initio -> Global -> Refine -> PostProcess（详见 RELION_BRIDGE_ZH.md）。
 ```
 
 ```python
@@ -209,39 +211,40 @@ vol_real = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 在 **`16–50 Å`** 频段内，无序去垢剂胶束或脂质双分子层的散射强度往往数倍于跨膜螺旋结构域；同时脂肪链 / 脂质头基在 **`~4.5 Å`** 处形成显著径向散射环。未经处理的最小二乘打分会把颗粒集体对齐到光滑但略偏心的“空胶束球壳”上，导致跨膜区模糊塌陷。
 
 ### 分步算子组合规范（E-step 扣除，M-step 保持原始频谱）
-1. **构建环状背景扣除投影器与径向白化权重（`triton_cryoem.math_tools`）：**
-   - 统计二维径向噪声功率谱 `nu_h(r)`（显式压低 `~4.5 Å` 脂质环附近的强噪声峰），令 `precision = 1.0 / nu_h(r)`。
-   - 仅选取空间分辨率严格落在 **`16–50 Å` 胶束频段**的同心频率环编号集合 `active_annuli`（完全保留 `< 16 Å` 的跨膜螺旋与侧链信号自由度）。
-   - 调用 `build_annular_nuisance_projector(kxy, annulus, precision, ctf=ctf_k, active_annuli=micelle_shells)`。该算子在每个选定频环上构造满足厄米共轭对称性的正交投影 $\Pi = I - Q Q^T$ （覆盖 `1`、`i kx`、`i ky`、`kx² - ky²`、`2 kx ky` 五阶包络与微平移切向模式）。
-2. **仅在 E-step 姿态打分阶段启用扣除与白化：**
-   - 通过 `proj.deflate_observations(y_obs)` 获得去胶束谱（或向 `score_defocus_fiber_rank23` 传入 `projectors=[...]` 以自动扣除 `proj.removed_energy(residual)`），并配合径向白化权重 `1.0 / nu_h(r)` 送入 `triton_estep_local_cone`（局部精修）或 `PolarRingScorer.score_online_lse`（小膜蛋白全局搜索）。
+1. **生产级 GPU/CPU 环形胶束扣除与盲测诊断（`triton_cryoem.micelle`、`triton-cryoem-relion --micelle auto|on`）：**
+   - 调用 `diagnose_micelle_spectrum(obs, fov)` 盲测 `16–50 Å` 胶束包络峰（`P(35 Å) / P(8 Å) >= 2.5`）及 `~4.5 Å` 脂质环功率。
+   - 构造 `AnnularMicelleDeflator(V_ref, kx, ky, w_k, d0=D0, fov=D0 * apix, band_A=(16.0, 50.0))`（`v0.2.3` 已升级至核心包 `triton_cryoem.micelle`；FP64 CPU 参考实现保留在 `triton_cryoem.math_tools.build_annular_nuisance_projector`）。它在 `16–50 Å` 选定频环上免 SVD 构造 Friedel 实数 Rank-5 正交基（偶阶 `{1, u²-v², 2uv}` + 奇阶 `{i u, i v}`），精确扣除胶束干扰能量并完整保留 `< 16 Å` 跨膜螺旋与侧链自由度。
+2. **仅在 E-step 姿态打分阶段启用扣除与半集独立掩膜：**
+   - 将局部锥基础残差传入 `deflator.deflate_scores(d_scores, y_compact, r_base, s_base, ctf, q_cone, shift_off)`（在多流 `DevicePool` 中自动启用零 BLAS 的 `concurrent=True` 路径），配合每半集独立的径向噪声白化权重 `1.0 / nu_h(r)`。
+   - 轮间使用 `triton_cryoem.postprocess.build_half_solvent_mask`、`compute_gold_standard_wiener_filter` 与 `apply_mask_and_wiener`（或 CLI `--micelle auto --solvent_mask auto --postprocess`）对两半图分别施加独立溶剂掩膜与一维 Wiener 滤波。
 3. **最终 M-step 必须基于未修改的原始颗粒频谱重建：**
-   - 将 E-step 对齐得到的最优姿态/权重与**未做胶束扣除的原始颗粒频谱 `y_raw`** 送入 `triton_mstep_backproject_v2` + `wiener_reconstruct_3d`（或 `accumulate_whitened_soft_mstep_batch`）。切勿将扣除胶束后的频谱反投影回三维体，否则会损失 `16–50 Å` 区间的真实跨膜螺旋密度。
+   - 将 E-step 对齐得到的最优姿态/权重与**未做胶束扣除的原始颗粒频谱 `y_raw`** 送入 `accumulate_whitened_soft_mstep_batch` / `triton_mstep_backproject_v2` + `wiener_reconstruct_3d`，最后执行 Chen (2013) `postprocess_half_maps`。切勿将扣除胶束后的频谱反投影回三维体，否则会损失 `16–50 Å` 区间的真实跨膜螺旋密度。
    - `EMPIAR-10786` 实测（`NK1R–miniGs/q70`，24,000 颗粒）：金标准 $\mathrm{FSC}_{0.143}$ 达 **`3.712 Å`**（蛋白区相关性 `CC = 0.947` 对 `EMD-24572`，大角度扰动搜索下三维 SSNR 提升 `+28.6%`）。
 
 ```python
-import numpy as np
 import torch
-from triton_cryoem.math_tools import build_annular_nuisance_projector
-from triton_cryoem import triton_mstep_backproject_v2, wiener_reconstruct_3d
+from triton_cryoem import (
+    AnnularMicelleDeflator,
+    diagnose_micelle_spectrum,
+    triton_estep_local_cone_rescorable,
+    triton_mstep_backproject_v2,
+    wiener_reconstruct_3d,
+)
 
-# --- 第一、二步（仅用于 E-step）：环状胶束扣除 + 径向白化 ---
-# kxy_np: [K, 2] (kx, ky), shell_np: [K] 整数频环编号, inv_nu_np: [K] = 1.0 / nu_h(r)
-# 仅对分辨率处于 d in [16 A, 50 A] 的低频壳层（r_low <= shell <= r_high）激活扣除
-micelle_shells = {int(s) for s in np.unique(shell_np) if r_low <= s <= r_high}
-y_deflated_np = np.empty_like(y_obs_np)  # [N, K] complex64/128
-for i in range(len(y_obs_np)):
-    proj = build_annular_nuisance_projector(
-        kxy_np,
-        shell_np,
-        inv_nu_np,
-        ctf=ctf_2d_np[i],
-        active_annuli=micelle_shells,
+# --- 第一、二步（仅用于 E-step）：盲测诊断 + Friedel 实数 Rank-5 环形胶束扣除 ---
+diag = diagnose_micelle_spectrum(particles_raw_gpu, fov=D0 * apix)
+deflator = AnnularMicelleDeflator(
+    V_ref, kx, ky, w_k, d0=D0, fov=D0 * apix, band_A=(16.0, 50.0)
+)
+d_scores, _ = triton_estep_local_cone_rescorable(
+    V_ref, y_compact, r_base, s_base, ctf_params_gpu,
+    q_cone, shift_off, kx, ky, w_k, d0=D0, paired_shifts=True,
+)
+if diag["micelle_detected"]:
+    d_scores = deflator.deflate_scores(
+        d_scores, y_compact, r_base, s_base, ctf_params_gpu, q_cone, shift_off
     )
-    y_deflated_np[i] = proj.deflate_observations(y_obs_np[i])
-
-# 将 `torch.from_numpy(y_deflated_np).cuda()` 与 `w_k = beta_k * inv_nu_k`
-# 传入 `triton_estep_local_cone`（或 `PolarRingScorer.score_online_lse`）求得 `R_best`, `S_best`。
+# 基于 d_scores 选取 R_best、S_best（或 Top-K 软后验权重）。
 
 # --- 第三步（M-step）：严格使用未修改的原始颗粒频谱进行三维反投影 ---
 G_num, G_den = triton_mstep_backproject_v2(
@@ -280,10 +283,10 @@ membrane_map = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 
 | 算子 | 姿态结构与中心约定 | 显存开销特征 | 适用场景与选型条件 |
 |---|---|---|---|
-| **`triton_estep_local_cone`**（`refinement_v2.py`） | 逐颗粒独立中心 `R_base [N, 3, 3]` × 共享局部锥 `Q_cone [M_rot, 3, 3]` × `shift_Offsets_d0` | `0` 四维缓冲；片上寄存器 `[M_shift, BLOCK_K]` | **所有 `Refine3D` 局部精修默认首选**（`< 12°` 局部锥收敛至 `0.32°`），以及 `run_ab_initio_reconstruction` 的二阶段局部细搜。 |
-| **`triton_estep_pose_search_v2`**（`kernels.py`） | 共享旋转库 `rotations [M, 3, 3]`（先提取 `[M, 2, K]` 切片，再与 `[N, 3, K]` 特征分块收缩） | $O(NK + MK)$ （`D=320, N=1024, M=64` 仅 `486 MiB`） | **中等规模共享姿态库（`M ≤ 256–512`）**、非圆环结构的任意离散旋转（如粗阶段分块遍历或 `512³–1024³` 大提取框）。 |
-| **`score_shared_rotations_fp16_gemm`**（`polar_ring_fft.py`） | 较大规模共享任意旋转库 `rotations [J, 3, 3]`（无完整 $SO(2)$ 圆环纤维结构） | 缩放 `FP16` `[N*Q, 2K] @ [2K, J]` + 误差区间 FP32 重打分 | **较大规模任意共享旋转库**（`J ≫ 512`）且基于稀疏/自定义频点集 `coords` 打分、不采用 $S^2 \times SO(2)$ 圆环分解时（`method="fp16_gemm"`）。 |
-| **`PolarRingScorer.score_online_lse`**（`polar_ring_fft.py`） | 全局 / 半全局 $S^2 \times SO(2)$ 极坐标圆环库（`V` 个方向 × `A` 个面内角） | `V = 16,384, A = 256` 全库 `FP16` 仅占 **`0.914 GB`** | **所有结构化全局或大范围 $SO(3)$ 搜索**（`V · A ≥ 10⁴`，如 `< 100 kDa` 小蛋白、盲搜初模）；纯打分较笛卡尔 `FP16` GEMM 渐近快 `26.3×`。 |
+| **`triton_estep_local_cone_rescorable` / `triton_estep_local_cone`**（`refinement_v2.py` + `_refinement_kernels.py`） | 逐颗粒独立中心 `R_base [N, 3, 3]` × 共享局部锥 `Q_cone [M_rot, 3, 3]` × 配对对称 `shift_Offsets_d0` | `0` 四维缓冲；片上寄存器 `[M_shift, BLOCK_K]`（`paired_shifts=True` 减半三角计算） | **所有 `Refine3D` 局部精修默认首选**（`< 12°` 局部锥收敛至 `0.32°`）、跨 CTF 复算，以及 `run_ab_initio_reconstruction` 的二阶段局部细搜。 |
+| **`triton_estep_pose_search_v2`**（`kernels.py` / `_kernels_impl.py` + `_kernels_v2.py`） | 共享旋转库 `rotations [M, 3, 3]`（先提取 `[M, 2, K]` 切片，再与 `[N, 3, K]` 特征分块收缩） | $O(NK + MK)$ （`D=320, N=1024, M=64` 仅 `486 MiB`） | **中等规模共享姿态库（`M ≤ 256–512`）**、非圆环结构的任意离散旋转（如粗阶段分块遍历或 `512³–1024³` 大提取框）。 |
+| **`score_shared_rotations_fp16_gemm`**（`polar_ring_fft.py` + `_polar_extras.py`） | 较大规模共享任意旋转库 `rotations [J, 3, 3]`（无完整 $SO(2)$ 圆环纤维结构） | 缩放 `FP16` `[N*Q, 2K] @ [2K, J]` + 误差区间 FP32 重打分 | **较大规模任意共享旋转库**（`J ≫ 512`）且基于稀疏/自定义频点集 `coords` 打分、不采用 $S^2 \times SO(2)$ 圆环分解时（`method="fp16_gemm"`，或经 `search_pose_bank` 使用 `cached_v2` / `wmma_v2`）。 |
+| **`PolarRingScorer.score_online_lse`**（`polar_ring_fft.py` + `_polar_kernels.py` + `_polar_row_topk.py`） | 全局 / 半全局 $S^2 \times SO(2)$ 极坐标圆环库（`V` 个方向 × `A` 个面内角） | `V = 16,384, A = 256` 全库 `FP16` 仅占 **`0.914 GB`** | **所有结构化全局或大范围 $SO(3)$ 搜索**（`V · A ≥ 10⁴`，如 `< 100 kDa` 小蛋白、盲搜初模 / `--mode global`）；含精确四象限 rFFT 行极大 Top-16，纯打分较笛卡尔 `FP16` GEMM 渐近快 `26.3×`。 |
 
 ### 6.2 M-step 三维反投影算子切换阈值（`V2` CSR Gather vs. `V1` 原子写 Scatter）
 

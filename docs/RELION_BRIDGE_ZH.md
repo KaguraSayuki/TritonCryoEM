@@ -1,6 +1,6 @@
 # RELION 3.0 / 3.1 / 4 / 5 集成指南（`triton-cryoem-relion`）
 
-**[English (RELION_BRIDGE.md)](RELION_BRIDGE.md) | 中文版 | [返回中文主页](../README_ZH.md) | [文档索引](README.md)**
+**[English (RELION_BRIDGE.md)](RELION_BRIDGE.md) | 中文版 | [活跃算子文档](V023_ACTIVE_OPERATORS_ZH.md) | [算子选型指南](OPERATOR_SELECTION_GUIDE_ZH.md) | [返回中文主页](../README_ZH.md) | [文档索引](README.md)**
 
 `triton-cryoem-relion` 是面向标准 RELION 项目（支持 `data_images` 或 `data_optics` + `data_particles` 格式 `.star` 与 `.mrcs` 颗粒栈）的零 C++ 编译桥接程序，完整接入了 TritonCryoEM `v0.2.3` 活跃算子集，可在 AMD ROCm、NVIDIA CUDA 与 CPU 上无缝运行。
 
@@ -146,4 +146,4 @@ export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion
 - **RELION 4 / 5 Zernike 元数据：** 自动放行 RELION 4/5 写出的全零 Zernike 数组（如 `_rlnOddZernike [0,0,0,0,0,0]`）；对真实非零高阶像差、束倾斜（`_rlnBeamTiltX/Y != 0`）、各向异性放大矩阵、MTF 文件及预乘/相位翻转数据仍会显式报错拦截，防止静默物理失配。
 - **坐标约定：** 读写双向严格遵循 RELION ZYZ 欧拉角、像素/埃单位平移原点及暗蛋白衬度翻转（默认 `--invert_contrast 1`）。
 
-完整命令行参数请参考 [`triton_cryoem/relion_bridge.py`](../triton_cryoem/relion_bridge.py) 或运行 `triton-cryoem-relion --help`。
+完整命令行参数请参考 [`triton_cryoem/relion/cli.py`](../triton_cryoem/relion/cli.py)（兼容门面 [`triton_cryoem/relion_bridge.py`](../triton_cryoem/relion_bridge.py)）或运行 `triton-cryoem-relion --help`。

@@ -1,6 +1,6 @@
 # RELION 3.0 / 3.1 / 4 / 5 Integration Guide (`triton-cryoem-relion`)
 
-**English | [中文版 (RELION_BRIDGE_ZH.md)](RELION_BRIDGE_ZH.md) | [Back to English README](../README.md) | [Docs Index](README.md)**
+**English | [中文版 (RELION_BRIDGE_ZH.md)](RELION_BRIDGE_ZH.md) | [Active Operators](V023_ACTIVE_OPERATORS.md) | [Operator Selection Guide](OPERATOR_SELECTION_GUIDE.md) | [Back to English README](../README.md) | [Docs Index](README.md)**
 
 `triton-cryoem-relion` is a zero-C++-compilation bridge between standard RELION projects (`data_images` or `data_optics` + `data_particles` `.star` files and `.mrcs` stacks) and the `v0.2.3` TritonCryoEM operator suite across AMD ROCm, NVIDIA CUDA, and CPU.
 
@@ -146,4 +146,4 @@ Then add `--external_reconstruct` under *Running → Additional arguments* in RE
 - **RELION 4 / 5 Zernike metadata:** all-zero Zernike arrays written by RELION 4/5 (e.g. `_rlnOddZernike [0,0,0,0,0,0]`) are accepted automatically; genuinely nonzero higher-order aberrations, beam tilt (`_rlnBeamTiltX/Y != 0`), anisotropic magnification matrices, MTF files, and pre-multiplied/phase-flipped stacks are rejected explicitly to prevent silent physical mismatches.
 - **Coordinate conventions:** RELION ZYZ Euler angles (`_rlnAngleRot`, `_rlnAngleTilt`, `_rlnAnglePsi`), pixel/Ångström origins, and dark-protein contrast inversion (`--invert_contrast 1`, default) are converted bijectively on load and write.
 
-See [`triton_cryoem/relion_bridge.py`](../triton_cryoem/relion_bridge.py) and `triton-cryoem-relion --help` for the complete list of flags.
+See [`triton_cryoem/relion/cli.py`](../triton_cryoem/relion/cli.py) (re-exported via compatibility facade [`triton_cryoem/relion_bridge.py`](../triton_cryoem/relion_bridge.py)) and `triton-cryoem-relion --help` for the complete list of flags.

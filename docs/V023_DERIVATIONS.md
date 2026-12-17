@@ -1,6 +1,6 @@
 # Derivations for the active operators in v0.2.3
 
-[Return to the operator descriptions](V023_ACTIVE_OPERATORS.md)
+[Return to the operator descriptions](V023_ACTIVE_OPERATORS.md) · [中文版](V023_ACTIVE_OPERATORS_ZH.md) · [数学符号对照表 / Notation](V023_OPERATOR_NOTATION.md)
 
 <a id="centering"></a>
 
