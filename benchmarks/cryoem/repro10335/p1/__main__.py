@@ -14,10 +14,20 @@ def main(argv=None):
     parser.add_argument("--data", required=True, type=Path, help="Root containing inputs/")
     parser.add_argument("--check-only", action="store_true",
                         help="Check input shapes, types and noise curves without a GPU")
+    parser.add_argument("--pilot-seed", type=int,
+                        help="For a D2 target, try this seed and seed+100 through step 480. "
+                             "Write both under phase1_pilots/SEED and finish only the winner.")
     args = parser.parse_args(argv)
     root = args.data.expanduser().resolve()
     source = root / JITTER / "jittered"
     output = root / RUN
+    if args.pilot_seed is not None:
+        from .pilots import seeds
+        try:
+            seeds(args.pilot_seed)
+        except ValueError as exc:
+            parser.error(str(exc))
+        output = root / "phase1_pilots" / str(args.pilot_seed)
     if not args.check_only and output.exists():
         parser.error(f"Refusing to replace {output}. Choose a fresh work directory.")
     if not args.check_only:
@@ -37,7 +47,7 @@ def main(argv=None):
     os.environ.setdefault("AMD_SERIALIZE_COPY", "0")
 
     from .runner import run
-    run(source, output, arrays)
+    run(source, output, arrays, pilot_seed=args.pilot_seed)
 
 
 if __name__ == "__main__":

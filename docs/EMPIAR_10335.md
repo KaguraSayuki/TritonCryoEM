@@ -122,6 +122,33 @@ python -m benchmarks.cryoem.repro10335 --data "$WORK" --from-step p3
 
 Phases 1 and 2 apply a 32–42 px soft mask only in the E-step. Phase 2 combines a 95% narrow shift prior (σ = 2 px, centered on the Phase 1 estimate) with a 5% broad prior (σ = 10 px, centered at zero). It does not inherit Phase 1 rotations.
 
+### Optional two-start diagnostic for a D2 target
+
+After preparation, run the Phase 1 module directly to try two initializations.
+The ordinary three-phase command continues to use one start.
+
+```bash
+python -m benchmarks.cryoem.repro10335.p1 --data "$WORK" --pilot-seed 10335061
+```
+
+The two seeds are 10335061 and 10335161. Each fit pauses after update 480.
+The comparison uses each C1 map's weakest twofold-axis correlation through
+shell 18. If either fit already switched to D2 at 420, both scores use the
+C1 snapshots from 360 through shell 16. An exact tie selects the first seed.
+The selector windows and recenters the stored maps in double precision on
+the CPU to reduce sensitivity to FFT rounding during the axis search.
+Only pilot ranking breaks ties within the axis search tolerance (1e-12)
+in the fixed order of trial rotations.
+The symmetry screen and independent frequency-band check still determine
+whether to impose D2.
+
+`phase1_pilots/10335061/selection.json` records both scores, the common
+step and the winning subdirectory before the selected fit runs to 600.
+This costs 1,080 updates and holds two optimizer states during the second
+pilot. The regular `phase1/` output and the Phase 2 input path stay unchanged.
+The ranking score is specific to targets with a prior D2 hypothesis.
+Use separate half maps and external validation to assess the final result.
+
 ### How the 4 px perturbation is generated
 
 Keep the original STAR row order and use `(-OriginY, -OriginX)` as the centering shift. After removing DC and the Nyquist axes, apply a positive phase ramp to center the images and a negative ramp to inject the shifts. Converting the 1.08 Å/px STAR calibration to 1.072 Å/px preserves CTF phase.
