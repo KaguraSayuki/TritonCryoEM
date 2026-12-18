@@ -18,7 +18,7 @@ def cpu():
         pytest.skip("requires a fresh TRITON_INTERPRET=1 process")
     import torch
     import triton.language as tl
-    from triton_cryoem import _mstep, refinement_v2
+    from triton_cryoem import _mstep, _refinement_kernels, refinement_v2
 
     assert not torch.cuda.is_initialized()
     assert type(_mstep._deposit).__name__ == "InterpretedFunction"
@@ -26,7 +26,7 @@ def cpu():
     # elementary functions for sin, cos and exp, leaving the kernels intact.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_mstep, "libdevice", tl)
-        patch.setattr(refinement_v2, "libdevice", tl)
+        patch.setattr(_refinement_kernels, "libdevice", tl)
         yield torch, _mstep, refinement_v2
     assert not torch.cuda.is_initialized()
 

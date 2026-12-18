@@ -12,7 +12,8 @@ def cpu():
         pytest.skip("requires a fresh TRITON_INTERPRET=1 process with devices hidden")
     import torch
     import triton.language as tl
-    from triton_cryoem import _kernels_impl as ki, refinement_v2 as ref
+    from triton_cryoem import _kernels_v1, _kernels_v2, _refinement_kernels
+    from triton_cryoem import refinement_v2 as ref
 
     assert not torch.cuda.is_initialized()
     assert type(ref._prep_local_cone_features_kernel).__name__ == "InterpretedFunction"
@@ -20,8 +21,9 @@ def cpu():
     # Triton has fmod semantics. A single config prevents device autotuning.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(tl, "fmod", operator.mod, raising=False)
-        patch.setattr(ref, "libdevice", tl)
-        patch.setattr(ki, "libdevice", tl)
+        # CTF, shift and cone kernels each resolve globals in their defining module.
+        for module in (_kernels_v1, _kernels_v2, _refinement_kernels):
+            patch.setattr(module, "libdevice", tl)
         patch.setattr(ref, "_target_key", lambda device: "cpu")
         kernel = ref._local_cone_score_kernel
         patch.setattr(kernel, "configs", kernel.configs[:1])
