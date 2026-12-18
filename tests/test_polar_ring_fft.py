@@ -396,12 +396,29 @@ def test_shared_fp16_particle_specific_shifts_and_validation():
     v, y, k, p, r, shifts, w = _gemm_problem()
     ss = shifts[None].repeat(len(y), 1, 1)
     ss[1] += .21
-    scores = score_shared_rotations_fp16_gemm(v, y, k, p, rotations=r,
-        shifts=ss, weights=w, top_b=3)
+    scores, info = score_shared_rotations_fp16_gemm(v, y, k, p, rotations=r,
+        shifts=ss, weights=w, top_b=3, return_diagnostics=True)
     for n in range(len(y)):
-        expected = score_shared_rotations_fp16_gemm(v, y[n:n+1], k, p[n:n+1],
-            rotations=r, shifts=ss[n], weights=w, top_b=3)
-        torch.testing.assert_close(scores[n:n+1], expected, rtol=1e-5, atol=4.)
+        # Compare per-particle and shared shifts at identical GEMM shapes.
+        # A one-image GEMM can change the FP32 accumulation order.
+        shared = score_shared_rotations_fp16_gemm(v, y, k, p, rotations=r,
+            shifts=ss[n], weights=w, top_b=3)
+        torch.testing.assert_close(scores[n], shared[n], rtol=0, atol=0)
+
+        single, other = score_shared_rotations_fp16_gemm(v, y[n:n+1], k, p[n:n+1],
+            rotations=r, shifts=ss[n], weights=w, top_b=3, return_diagnostics=True)
+        # Both products approximate the same prepared bank. Check all scores
+        # against their combined error bounds and the rescored top three directly.
+        delta = (scores[n].double() - single[0].double()).abs()
+        limit = info["error_bounds"][n].double() + other["error_bounds"][0].double()
+        assert torch.all(delta <= limit)
+        batch_best = scores[n].flatten().topk(3)
+        single_best = single.flatten().topk(3)
+        reference = _gemm_reference(v, y[n:n+1], k, p[n:n+1], r, ss[n], w)
+        assert (single.double() - reference).norm() < 1e-3 * reference.norm()
+        assert torch.equal(batch_best.indices, reference.flatten().topk(3).indices)
+        assert torch.equal(batch_best.indices, single_best.indices)
+        torch.testing.assert_close(batch_best.values, single_best.values, rtol=1e-5, atol=4.)
     with pytest.raises(ValueError, match="nonnegative"):
         score_shared_rotations_fp16_gemm(v, y, k, p, rotations=r, weights=-w)
     with pytest.raises(ValueError, match="top_b"):
