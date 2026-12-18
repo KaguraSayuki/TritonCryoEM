@@ -122,6 +122,23 @@ python -m benchmarks.cryoem.repro10335 --data "$WORK" --from-step p3
 
 Phases 1 and 2 apply a 32–42 px soft mask only in the E-step. Phase 2 combines a 95% narrow shift prior (σ = 2 px, centered on the Phase 1 estimate) with a 5% broad prior (σ = 10 px, centered at zero). It does not inherit Phase 1 rotations.
 
+### Optional Phase 1 on one GPU with a CPU optimizer
+
+After preparation, the portable command takes the directory with the four input arrays and a new output directory. Install the matching [Intel XPU](INTEL_XPU.md), CUDA or [Apple Metal](APPLE_SILICON.md) environment and the packages in `benchmarks/cryoem/repro10335/requirements.txt`. Run from the checkout.
+
+```bash
+python -m benchmarks.cryoem.repro10335.p1.run_portable \
+    "$WORK/inputs/jittered" "$WORK/p1_xpu" --device xpu --seed 10335061 --deterministic --stop 480
+python -m benchmarks.cryoem.repro10335.p1.run_portable \
+    "$WORK/inputs/jittered" "$WORK/p1_xpu" --device xpu --seed 10335061 --deterministic --resume
+```
+
+For a continuous run, omit `--stop 480` and run the first command once. For a different GPU use a fresh output directory, select `--device cuda` or `--device mps` and omit `--deterministic`. The original `p1.run_metal` command and its checkpoints work with the MPS path.
+
+The portable runner keeps the Q49 grid, 15 orientation samples, conditional adjoint and D2 gates. XPU and CUDA use FP32 polar matrix operands. The CUDA reduction includes the high-low cross terms in angular synthesis. Metal uses the existing specialized kernels. The optimizer, priors and symmetry decisions run on the CPU. Check `summary.json`, `trajectory.json`, the per-band validation files and the snapshots at steps 360, 480 and 600. These are standalone Phase 1 results. Use the original ROCm workflow for the complete three-phase experiment.
+
+Resume with the same input path and contents, device, seed and algorithm setting. The optional XPU flag asks PyTorch to use deterministic algorithms and raise on unsupported operations. It can cost time. The default reductions can give different results even with restored RNG state. Device-specific random streams, custom kernels and library versions limit reproducibility across environments.
+
 ### Optional two-start diagnostic for a D2 target
 
 After preparation, run the Phase 1 module directly to try two initializations.

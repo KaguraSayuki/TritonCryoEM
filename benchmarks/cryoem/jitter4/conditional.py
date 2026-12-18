@@ -14,7 +14,7 @@ if triton is not None:
 
     @triton.jit
     def _reduce_shift(C,E,F,P,L,Z,V:tl.constexpr, NQ:tl.constexpr, NA:tl.constexpr,
-                      H:tl.constexpr, BM:tl.constexpr):
+                      H:tl.constexpr, BM:tl.constexpr, SPLIT:tl.constexpr):
         # One workgroup per (particle,view). Only one small view shard is materialized.
         n, v = tl.program_id(0),tl.program_id(1)
         a = tl.arange(0,NA)
@@ -24,7 +24,7 @@ if triton is not None:
             q = block*BM+tl.arange(0,BM)
             rows = q*V+v
             score = _polar_synthesize_rows(C,E,F,P,n,rows,q<NQ,NQ,V,H,NA,
-                         1.,False,BM,128,NQ*V*H,H,1,0,True,NQ,1)
+                         1.,SPLIT,BM,128,NQ*V*H,H,1,0,True,NQ,1)
             tl.store(L+((n*NQ*V+rows[:,None])*NA+a[None,:]),score,q[:,None]<NQ)
             new = tl.maximum(mx,tl.max(score,0))
             sm = sm*tl.exp(mx-new)+tl.sum(tl.exp(score-new[None,:]),0)
@@ -122,8 +122,13 @@ def operator_options(args, nq=Q):
 
 
 def marginal_draw(model, raw, ct, shifts, logp, noise, rng, check=False, *, stats=None,
-                  factorized=None, view_first=True, coeff_storage=None):
-    """Marginalize shifts before drawing orientations. Keep the RNG and tile order."""
+                  factorized=None, view_first=True, coeff_storage=None, split_synthesis=False):
+    """Marginalize shifts before drawing orientations. Keep the RNG and tile order.
+
+    The optional split synthesis uses high and low parts of the coefficients
+    and basis in the dense CUDA reduction. Keep the original single product
+    for callers that do not request it.
+    """
     if triton is None and raw.is_cuda:
         raise RuntimeError("The ROCm polar marginal requires Triton")
     b = len(raw)
@@ -133,6 +138,8 @@ def marginal_draw(model, raw, ct, shifts, logp, noise, rng, check=False, *, stat
     ring = model.grid.coords.norm(dim=-1).round().long()
     fast, coeff_storage = _draw_mode(nq, raw.is_cuda and model.matrix_dtype == torch.float16,
                                      factorized, coeff_storage)
+    if split_synthesis and (not raw.is_cuda or fast):
+        raise ValueError("Split synthesis requires the dense CUDA reduction")
     prep = model.prepare_observations(raw,ct,shifts=shifts,weights=1/noise[ring],
                                      shift_chunk_size=nq,real_fft=fast)
     [(qlo,qhi,dynamic)] = prep.cross_harmonics
@@ -171,7 +178,7 @@ def marginal_draw(model, raw, ct, shifts, logp, noise, rng, check=False, *, stat
                 coeff_storage is not None, num_warps=4, num_stages=1)
         elif raw.is_cuda:
             _reduce_shift[(b,v)](torch.view_as_real(c),en,model._synthesis_basis,lp,logits,z,
-                                 v,nq,A,64,32,num_warps=4,num_stages=1)
+                                 v,nq,A,64,32,split_synthesis,num_warps=4,num_stages=1)
         else:
             # Reference path for the single-batch CPU smoke test.
             logits.copy_(torch.fft.irfft(c,n=A,dim=-1))
