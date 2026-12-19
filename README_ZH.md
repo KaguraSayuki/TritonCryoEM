@@ -462,9 +462,13 @@ reconstructed_map = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 
 ### 开发者测试命令
 
+完整套件分两个 Python 进程运行。导入盲搜精修模块会在当前进程安装审计钩子，禁止访问 `run_data.star`，其中包括 RELION 测试创建的临时文件。下方命令保留盲搜保护并运行全部测试。单独运行一个文件可用 `python -m pytest tests/test_repro10335.py`。
+
+安装了 Triton 的主机可另用 `python benchmarks/scripts/run_tests.py --interpreter-only`，在隐藏加速设备的新进程中运行 CPU 内核解释器测试。Triton 3.4.0 配合 NumPy 2.2.5 已实测通过。搭配 NumPy 2.4.6 时，该解释器在处理循环索引时出现标量转换错误。
+
 ```bash
 # 运行完整的单元、极坐标圆环、对偶 Brick-CSR、多卡与仓库卫生测试套件
-pytest tests/ -v
+python benchmarks/scripts/run_tests.py -v
 
 # 在克隆的开发环境中运行五档盒尺寸算子基准测试
 bash benchmarks/scripts/run_portable_benchmark.sh
@@ -532,7 +536,7 @@ triton-cryoem/
 
 - **问题与疑问：** 请提交 [GitHub issue](../../issues)。重构相关问题请附上运行日志末尾与 `progress.json`（不要附数据）。
 - **GPU 测试结果：** 请使用 [GPU 基准测试提交模板](../../issues/new?template=gpu_benchmark_submission.yml)。
-- **代码贡献：** 欢迎提交 pull request；请先运行 `pytest tests/`。
+- **代码贡献：** 欢迎提交 pull request；请先运行 `python benchmarks/scripts/run_tests.py`。
 - **联系人：** Gongyu Liu · [m1yahanya.yu@gmail.com](mailto:m1yahanya.yu@gmail.com) · ORCID [`0009-0003-3700-0290`](https://orcid.org/0009-0003-3700-0290)。
 
 ## 开源许可、引用与数据致谢

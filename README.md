@@ -462,9 +462,13 @@ reconstructed_map = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 
 ### Developer Test Commands
 
+Run the full suite in two Python processes. Importing the blind refinement benchmark installs a process-wide audit hook that blocks access to `run_data.star`, including temporary STAR files created by the RELION tests. The launcher runs every test with the guard intact. For a single file, use `python -m pytest tests/test_repro10335.py`.
+
+On a host with Triton installed, `python benchmarks/scripts/run_tests.py --interpreter-only` runs the CPU kernel checks in a fresh process with accelerator devices hidden. The interpreter suite passed with Triton 3.4.0 and NumPy 2.2.5. With NumPy 2.4.6 that interpreter raised a scalar conversion error when indexing loops.
+
 ```bash
 # Run full unit, Polar-Ring, Dual Brick-CSR, multi-GPU & repo hygiene suite
-pytest tests/ -v
+python benchmarks/scripts/run_tests.py -v
 
 # Run 5-box operator benchmark from a cloned dev environment
 bash benchmarks/scripts/run_portable_benchmark.sh
@@ -532,7 +536,7 @@ triton-cryoem/
 
 - **Bugs and questions:** open a [GitHub issue](../../issues). For reconstruction problems, please attach the tail of the run log and `progress.json` (not the data).
 - **GPU results:** use the [GPU Benchmark Submission template](../../issues/new?template=gpu_benchmark_submission.yml).
-- **Code contributions:** pull requests are welcome; please run `pytest tests/` first.
+- **Code contributions:** pull requests are welcome; please run `python benchmarks/scripts/run_tests.py` first.
 - **Contact:** Gongyu Liu · [m1yahanya.yu@gmail.com](mailto:m1yahanya.yu@gmail.com) · ORCID [`0009-0003-3700-0290`](https://orcid.org/0009-0003-3700-0290).
 
 ## License, Citation & Data Acknowledgments
