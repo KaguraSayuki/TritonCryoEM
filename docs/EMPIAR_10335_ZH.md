@@ -120,6 +120,23 @@ python -m benchmarks.cryoem.repro10335 --data "$WORK" --from-step p3
 
 Phase 1 和 Phase 2 都只在 E 步使用 32–42 px 软掩膜。Phase 2 对平移使用 95% 的窄先验（σ = 2 px，中心为 Phase 1 的估计）和 5% 的宽先验（σ = 10 px，中心为零），不继承 Phase 1 的旋转。
 
+### 可选的单 GPU Phase 1 与 CPU 优化器
+
+准备好数据后，使用包含四个输入数组的目录，另选一个新的输出目录。从源码目录运行，先配置对应的 [Intel XPU](INTEL_XPU.md)、CUDA 或 [Apple Metal](APPLE_SILICON.md) 环境，安装 `benchmarks/cryoem/repro10335/requirements.txt` 中的依赖。
+
+```bash
+python -m benchmarks.cryoem.repro10335.p1.run_portable \
+    "$WORK/inputs/jittered" "$WORK/p1_xpu" --device xpu --seed 10335061 --deterministic --stop 480
+python -m benchmarks.cryoem.repro10335.p1.run_portable \
+    "$WORK/inputs/jittered" "$WORK/p1_xpu" --device xpu --seed 10335061 --deterministic --resume
+```
+
+若要连续跑完 600 步，去掉第一条命令的 `--stop 480`，仅运行该命令。换卡时另选输出目录，改用 `--device cuda` 或 `--device mps` 并去掉 `--deterministic`。MPS 路径兼容原有的 `p1.run_metal` 命令和检查点。
+
+该入口保留 Q49 网格、15 个取向样本、条件伴随计算和 D2 判定。XPU 和 CUDA 使用 FP32 极坐标矩阵，CUDA 角向合成另外计入高低位交叉乘积。Metal 沿用专用算子。优化器、先验和对称性判定在 CPU 上运行。可以查看 `summary.json`、`trajectory.json`、各频带的验证记录和第 360、480、600 步的快照。此入口单独运行 Phase 1。完整的三阶段实验仍使用原有 ROCm 流程。
+
+恢复时请保持输入路径和内容、设备、种子与算法设置一致。XPU 可选的 `--deterministic` 要求 PyTorch 使用确定性算法，遇到不支持的操作会报错，耗时也可能增加。默认归约方式下，即使恢复随机数状态也可能产生差异。各设备的随机数生成器、自定义算子和库版本都会影响跨环境的复现性。
+
 ### 可选的 D2 目标双起点实验
 
 准备好数据后，可以单独调用 Phase 1 模块试验两个初始化。常规三阶段命令仍用单起点。

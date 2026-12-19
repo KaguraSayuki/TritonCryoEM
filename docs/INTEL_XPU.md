@@ -20,7 +20,7 @@ because the package metadata still requests the CUDA/ROCm distribution.
 python -m pip install torch==2.16.0+xpu --index-url https://download.pytorch.org/whl/xpu
 python -m pip install numpy scipy pytest mrcfile pillow
 python -c "import torch, triton; assert torch.xpu.is_available(); print(torch.xpu.get_device_name(), torch.__version__, triton.__version__)"
-python -m pytest -q tests/test_cryoem_operators.py tests/test_xpu_operators.py
+python -m pytest -q tests/test_cryoem_operators.py tests/test_xpu_operators.py tests/test_portable_p1.py
 for d in 64 128 192 256 320; do
     python benchmarks/scripts/benchmark_dispatch.py --device xpu --box "$d" \
         --particles 1024 --poses 64 --repetitions 12
@@ -31,6 +31,10 @@ The script defaults to CUDA. XPU uses its own device events for the same
 three warmups and twelve timed calls per path. The reported upper median
 is the seventh sorted duration. First-call compilation is reported separately.
 The locked benchmark harness is unchanged.
+
+The [portable Phase 1 command](EMPIAR_10335.md#optional-phase-1-on-one-gpu-with-a-cpu-optimizer)
+runs Q49 on the B580 with a CPU optimizer. Its timing includes host work
+and differs from the operator measurements below.
 
 ## Dispatch results
 
