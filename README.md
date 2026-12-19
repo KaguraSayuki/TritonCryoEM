@@ -121,7 +121,7 @@ The driver uses its own stage names. The table maps them to the closest RELION j
 
 ## Release Notes
 
-Full release history is in [docs/ROADMAP.md](docs/ROADMAP.md).
+Full release history is in [docs/ROADMAP.md](docs/ROADMAP.md); post-`v0.2.3` merged patches (`PR #1`–`#11`) are summarized in [docs/PATCHES_V02X.md](docs/PATCHES_V02X.md).
 
 ### `v0.2.3` — Factorized Stage 0–Phase 3 operator suite
 
@@ -509,7 +509,8 @@ triton-cryoem/
 │   ├── EMPIAR_10786.md / _ZH.md         # Step-by-step reproduction of Figure 3 (Class A GPCR)
 │   ├── V023_ACTIVE_OPERATORS.md / _ZH.md # Mathematical Implementation of the Active Operators
 │   ├── OPERATOR_SELECTION_GUIDE*.md     # Step-by-step operator recipes for large, small & membrane targets
-│   ├── ROADMAP.md / ROADMAP_ZH.md       # Release-by-release milestones (`v0.1.x` -> `v0.2.3` -> `v0.3.0`)
+│   ├── ROADMAP.md / ROADMAP_ZH.md       # Release-by-release milestones (`v0.1.x` -> `v0.2.x` -> `v0.3.0`)
+│   ├── PATCHES_V02X.md / _ZH.md         # Summary of merged `v0.2.x` patches (`PR #1`–`#11`) & open-problem notes
 │   ├── ASYNC_HETEROGENEOUS_ARCHITECTURE*.md # Decoupled heterogeneous campus/lab GPU pool blueprint
 │   └── BENCHMARK_REPORT.md / _ZH.md     # Full Roofline, ISA & operator technical reports
 ├── figures/                             # Unified 300-DPI figures (core baseline + v020/ subfolder)

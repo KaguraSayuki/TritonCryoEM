@@ -17,9 +17,14 @@
 - **Workflow & Operator Selection Guides**
   - [`OPERATOR_SELECTION_GUIDE.md`](OPERATOR_SELECTION_GUIDE.md) — Practical step-by-step workflow and operator recipes for large/symmetric complexes (`> 250 kDa`), small `C1` proteins (`< 100 kDa`), detergent-micelle membrane proteins, `512³–1024³` wide boxes, and multi-GPU sharding (English).
   - [`OPERATOR_SELECTION_GUIDE_ZH.md`](OPERATOR_SELECTION_GUIDE_ZH.md) — 冷冻电镜实验流程与算子选型指南（按大蛋白、小蛋白、膜蛋白、超大提取框与多卡切分轴分步推荐）。
-- **Version Roadmaps**
-  - [`ROADMAP.md`](ROADMAP.md) — Release-by-release history (`v0.1.x` $\to$ `v0.2.3`) and planned `v0.2.x` / `v0.3.0` milestones (English).
+- **Version Roadmaps & `v0.2.x` Patch Notes · 版本路线图与补丁说明**
+  - [`ROADMAP.md`](ROADMAP.md) — Release-by-release history (`v0.1.x` $\to$ `v0.2.3`) and `v0.2.x` / `v0.3.0` milestones (English).
   - [`ROADMAP_ZH.md`](ROADMAP_ZH.md) — 中文版本演进路线图与 `v0.2.x` / `v0.3.0` 开发计划。
+  - [`PATCHES_V02X.md`](PATCHES_V02X.md) — Summary of merged `v0.2.x` patches (`PR #1` – `PR #11`), verification numbers, and open-problem notes (English).
+  - [`PATCHES_V02X_ZH.md`](PATCHES_V02X_ZH.md) — 已合入 `v0.2.x` 补丁汇总说明（`PR #1` – `PR #11`）、实测数据与开放问题说明。
+- **Cross-Platform Backend Guides · 跨平台后端指南**
+  - [`INTEL_XPU.md`](INTEL_XPU.md) — Intel Arc B580 (XPU) setup, Triton operator checks, and dispatch timings.
+  - [`APPLE_SILICON.md`](APPLE_SILICON.md) — Native Apple Silicon Metal operators, single-MPS RELION bridge, and Phase 1 guide.
 - **Distributed & Heterogeneous Systems Architecture**
   - [`ASYNC_HETEROGENEOUS_ARCHITECTURE.md`](ASYNC_HETEROGENEOUS_ARCHITECTURE.md) — Decoupled two-axis systems blueprint for mixed-vendor campus/lab GPU pools: centralized `Ab-Initio` M-step with local SSD particle pre-staging vs. active-sphere `FP32` error-feedback periodic-`k` `Refine3D` reduction (English).
   - [`ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md`](ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md) — 解耦式实验室异构 GPU 池双轴系统架构规范（中文版）。

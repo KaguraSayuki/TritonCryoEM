@@ -1,6 +1,6 @@
 # TritonCryoEM Version Roadmap
 
-**[中文版路线图 (ROADMAP_ZH.md)](ROADMAP_ZH.md) | [Back to Main README](../README.md)**
+**[中文版路线图 (ROADMAP_ZH.md)](ROADMAP_ZH.md) | [v0.2.x Patch Notes (PATCHES_V02X.md)](PATCHES_V02X.md) | [Back to Main README](../README.md)**
 
 | Release | Core Scope | Status |
 |---|---|---|
@@ -8,7 +8,7 @@
 | `v0.2.0` | Multi-scale `Refine3D`, Bayesian orientation weights, 1D `CtfRefine`, micelle suppression, `RELION 4/5` CLI | Completed |
 | `v0.2.1` | Zero-prior `Ab-Initio`, $SO(3)/SO(2)$ Polar-Ring FFT (`26.3×`) & Dual Brick-CSR builder, 2D multi-GPU, Zenodo/wwPDB archive | Completed |
 | `v0.2.3` | Canonical Stage 0–Phase 3 active operator suite, `47m53s` blind `3.12 Å` 80S & `< 2.7 Å` 4 px-jitter `EMPIAR-10335` + PDB validation | Completed |
-| `v0.2.x` | Stage 0 (`2D Class`) acceleration (80S) & small-protein `2D Class` quality (`EMPIAR-10335`), Rangan `radial-SVD`, Wigner `d` | Planned |
+| `v0.2.x` | Intel XPU & Apple Metal backends, portable Phase 1, test isolation & radial precentering (`#1`–`#11`); ongoing Stage 0 / adaptive shift–orientation search, `radial-SVD`, Wigner `d` & full NVIDIA/Blackwell dispatch | In Progress |
 | `v0.3.0` | Raw movie alignment, multi-class `HR-Ab`, heterogeneous lab GPU pool leases, `AFIS` beam-tilt `CtfRefine` | Planned |
 
 ---
@@ -48,15 +48,22 @@
 
 ---
 
-## `v0.2.x` (Patch Series) — Stage 0 (`2D Class`) Speed & Small-Protein Quality, Rangan `radial-SVD`, Wigner `d` & NVIDIA Dispatch (Planned)
+## `v0.2.x` (Patch Series) — Cross-Platform Backends, Stage 0 & Adaptive Shift–Orientation Search, Rangan `radial-SVD`, Wigner `d` & NVIDIA Dispatch (In Progress)
 
-- **Stage 0 (`2D Class`) quality on small proteins (`EMPIAR-10335`) & Stage 0 runtime reduction on 80S (`EMPIAR-10028`).** Address wide-offset class absorption and lock-in during blind 2D classification of small low-SNR complexes (`~50 kDa`), and cut the `21 min 42 s` (`45.3%`) Stage 0 wall-clock share on 93k-particle 80S ribosome reconstruction.
+**Completed in merged `v0.2.x` patches (`PR #1` – `PR #11`, detailed in [`PATCHES_V02X.md`](PATCHES_V02X.md)):**
 
-- **3D Spherical-Harmonic Wigner `d` template rotation & cache-blocked `V` scoring loop.** Building on `v0.2.1`'s Dual Brick-CSR 3D template builder (`0.33–0.56 s` at $V = 16,384$), 3D Spherical-Harmonic $\times$ Spherical-Bessel expansion with Wigner `d` GEMM rotation and particle-resident cache blocking across large $V$ superchunks will further reduce per-step reference updates and raise Step-1 radial WMMA utilization at $V \ge 16,384$.
-- **Radial-recombination compression (`radial-SVD` / `degree-SVD`, Rangan, *Inverse Problems* 2022) ahead of fused Polar-Ring synthesis.** Recombining the $N_r$ polar radial rings (`108`) into $H_{\text{rad}}$ ($\ll N_r$) angular-discriminability principal components (`radial-SVD` for 2D rings and `degree-SVD` across 3D spherical-harmonic degrees) narrows the inner contraction axis $K$ of `[L+1, N·Q, K] @ [L+1, K, V]` ahead of `_polar_dft_topk_kernel`, cutting radial GEMM FLOPs and resident template VRAM by another `3×–6×`.
+- **Intel XPU & Apple Silicon Metal backends plus unified portable Q49 Phase 1 runner (`#3`, `#4`, `#11`).** Extended Fourier and polar operators to Intel XPU (`Arc B580`, [`INTEL_XPU.md`](INTEL_XPU.md)) and native arm64 macOS Metal shaders + single-MPS RELION bridge ([`APPLE_SILICON.md`](APPLE_SILICON.md), no Triton dependency on Darwin), and unified single-GPU `EMPIAR-10335` Phase 1 execution across `xpu`, `cuda` (with opt-in high–low `split_synthesis`), and `mps` via `benchmarks/cryoem/repro10335/p1/run_portable.py` (with XPU `--deterministic` checkpoint parity).
+- **Numerical correctness, CPU performance & test-suite isolation (`#2`, `#5`, `#6`, `#10`).** Restored Hermitian `rFFT` boundary symmetry on columns `0` and `D/2` before zero-padding fractionally shifted particles (`#6`, RTX 4060 Ti `D=128` relative L2 error `4.25e-1 → 4.32e-7`), removed Darwin-only small CPU GEMM padding (`#5`), repaired the atomic checkpoint lookup test (`#2`), and added two-process blind-guard test isolation plus `--interpreter-only` Triton CPU kernel checks in `benchmarks/scripts/run_tests.py` (`#10`).
 
-- **Empirical `V1 / V2` auto-dispatch calibration.** Current M-step selection between in-L2 `V1` scatter and `V2` CSR gather relies on static shape tables from unshifted linear calls. Upcoming `v0.2.x` patches will measure crossover thresholds across Turing (`sm_75`), Ada (`sm_89`), and Blackwell (`sm_120`) L2 sizes, covering shifted, weighted, and cutoff-masked inputs.
-- **Blackwell (`sm_120`) unsplit E-step reduction & fused CSR setup.** High-SM cards like the 170-SM RTX 5090 can run wider single-wave register reductions without `Split-K` tile duplication (`2.86×–4.00×` fewer score-tile operand requests and `20.38M` fewer score atomics at $D=320$). Fusing the 4-stage CSR brick prepass will also trim small-batch launch overhead (`≤ 1.44×` launch-only ceiling).
+**Partially progressed & remaining `v0.2.x` work:**
+
+- **Stage 0 (`2D Class`) quality on small proteins (`EMPIAR-10335`), adaptive shift–orientation search & Stage 0 runtime reduction on 80S (`EMPIAR-10028`) *(Partially progressed — open)*.**
+  - *Progress landed:* `#9` adds optional per-half-set radial translation precentering (`triton_cryoem/radial_center.py`, `refine_radial_centers`), reducing out-of-window (`> ±10 px`) uncentered `EMPIAR-10335` particles from `5,456` to `1,850` in `0.73–1.82 s` on GPU and lifting single-pass Phase 1 acceptance from `12–13/20` to `15–17/20` (`19/20` with a single original-image retry). `#7` adds opt-in two-start `C1` pilot selection (`--pilot-seed`), and `#8` (`triton_cryoem/shift_budget.py`, `budget_shifts`) provides a leak-free per-half-set integer-optimal coarse shift budget allocator.
+  - *Still open:* **Adaptive shift–orientation joint search remains an important open problem** — in `#8`, variable shift allocation increased retained coarse mass but did not beat fixed top-25 at equal total budget (`40/60` vs `42/60`), and dynamic polar pruning lowered acceptance rates across all three tested GPUs, so `Q49` remains default. Multi-protein blind Stage 0 (`2D Class`) validation and cutting the `21 min 42 s` (`45.3%`) Stage 0 wall-clock share on 93k-particle 80S reconstruction also remain open.
+- **3D Spherical-Harmonic Wigner `d` template rotation & cache-blocked `V` scoring loop *(Planned)*.** Building on `v0.2.1`'s Dual Brick-CSR 3D template builder (`0.33–0.56 s` at $V = 16,384$), 3D Spherical-Harmonic $\times$ Spherical-Bessel expansion with Wigner `d` GEMM rotation and particle-resident cache blocking across large $V$ superchunks will further reduce per-step reference updates and raise Step-1 radial WMMA utilization at $V \ge 16,384$.
+- **Radial-recombination compression (`radial-SVD` / `degree-SVD`, Rangan, *Inverse Problems* 2022) ahead of fused Polar-Ring synthesis *(Planned)*.** Recombining the $N_r$ polar radial rings (`108`) into $H_{\text{rad}}$ ($\ll N_r$) angular-discriminability principal components (`radial-SVD` for 2D rings and `degree-SVD` across 3D spherical-harmonic degrees) narrows the inner contraction axis $K$ of `[L+1, N·Q, K] @ [L+1, K, V]` ahead of `_polar_dft_topk_kernel`, cutting radial GEMM FLOPs and resident template VRAM by another `3×–6×`.
+- **Empirical `V1 / V2` auto-dispatch calibration *(Partially progressed)*.** `#1` added per-device static unshifted linear defaults across NVIDIA GPUs plus an opt-in local calibration cache (`benchmark_dispatch.py --calibrate-mstep`) for RTX 5090 large boxes (`D = 192, 256, 320`), and `#3` established empirical Arc B580 XPU crossover thresholds (`D = 64..320`). End-to-end hardware calibration on RTX 5090 and crossover measurements for shifted, weighted, and cutoff-masked inputs across Turing (`sm_75`), Ada (`sm_89`), and Blackwell (`sm_120`) remain open.
+- **Blackwell (`sm_120`) unsplit E-step reduction & fused CSR setup *(Partially progressed / Planned)*.** `#1` switched Ada (`sm_89`) V2 E-step to direct reduction whenever the score grid covers at least one block per SM. Wider single-wave register reductions on 170-SM Blackwell (`sm_120`) cards (`2.86×–4.00×` fewer score-tile operand requests and `20.38M` fewer score atomics at $D=320$) and fusing the 4-stage CSR brick prepass (`≤ 1.44×` launch-only ceiling) remain planned.
 
 ---
 

@@ -1,6 +1,6 @@
 # TritonCryoEM 版本演进路线图
 
-**[English Roadmap (ROADMAP.md)](ROADMAP.md) | [返回项目主页 (../README_ZH.md)](../README_ZH.md)**
+**[English Roadmap (ROADMAP.md)](ROADMAP.md) | [v0.2.x 补丁说明 (PATCHES_V02X_ZH.md)](PATCHES_V02X_ZH.md) | [返回项目主页 (../README_ZH.md)](../README_ZH.md)**
 
 本文档按版本分点列出 `TritonCryoEM` 每一代实际解决的结构生物学与计算瓶颈，以及近期与下一阶段的开发计划。
 
@@ -10,7 +10,7 @@
 | `v0.2.0` | 多尺度闭环 `Refine3D`、贝叶斯姿态加权、单颗粒欠焦精修、膜蛋白胶束抑制、`RELION 4/5` 集成 | 已完成 |
 | `v0.2.1` | 零先验 `Ab-Initio`、$SO(3)/SO(2)$ 极坐标 FFT（`26.3×`）与对偶 Brick-CSR 模板构建、二维多卡、Zenodo/wwPDB 归档 | 已完成 |
 | `v0.2.3` | Stage 0–Phase 3 规范化活跃算子体系、单卡 `47分53秒` 零先验 `3.12 Å` 80S、`4 px` 扰动 `10335` `< 2.7 Å` 与 PDB 核验 | 已完成 |
-| `v0.2.x` | 小蛋白 `2D Class` 质量攻关（`10335`）、降低 80S Stage 0 耗时、Rangan `radial-SVD` / 球谐 Wigner `d` 与 N 卡分发校准 | 计划中 |
+| `v0.2.x` | 已落地 Intel XPU / Apple Metal 后端、便携 Phase 1、测试隔离与径向预居中（`#1`–`#11`）；持续攻关 Stage 0 / 自适应位移取向搜索、`radial-SVD`、Wigner `d` 与 N 卡/Blackwell 分发 | 进行中 |
 | `v0.3.0` | 原始电影帧漂移对齐、`Class2D`/`Class3D`、异构实验室 GPU 池动态租约调度、`AFIS` 光学组束倾校正 | 计划中 |
 
 ---
@@ -66,15 +66,22 @@
 
 ---
 
-## `v0.2.x`（近期小版本计划）—— 小蛋白 `2D Class` 质量攻关、80S Stage 0 降耗、`radial-SVD` / Wigner `d` 与 N 卡分发校准（计划中）
+## `v0.2.x`（近期小版本补丁序列）—— 跨平台后端、Stage 0 与自适应位移取向搜索、`radial-SVD` / Wigner `d` 与 N 卡分发校准（进行中）
 
-- **小蛋白（`EMPIAR-10335`）Stage 0（`2D Class`）质量攻关与 80S Stage 0 降耗：** 针对 ~50 kDa 低信噪比小蛋白在完全盲测 2D 分类中的宽偏移锁偏与类吸收问题开展重点优化，并进一步降低 9.3 万颗粒 80S 核糖体重构中 Stage 0（`21 分 42 秒`，占总耗时 `45.3%`）的时间开销。
+**已随 `v0.2.x` 补丁合并落地（`PR #1` – `PR #11`，详见 [`PATCHES_V02X_ZH.md`](PATCHES_V02X_ZH.md)）：**
 
-- **三维球谐 Wigner `d` 模板旋转与大 `V` 片上颗粒驻留分块调度：** 在 `v0.2.1` 已落地的对偶 Brick-CSR 三维极坐标模板构建算子（$V=16,384$ 下 `0.33–0.56 s`）基础上，引入三维球谐 $\times$ 球 Bessel 展开 + Wigner `d` 旋转批量 GEMM，并重排大 `V` 分块打分循环使颗粒特征常驻片上缓存，进一步提升 $V \ge 16,384$ 下第一步径向 WMMA 的有效算力利用率。
-- **极坐标融合核前置径向重组压缩（`radial-SVD` / `degree-SVD`，Rangan, *Inverse Problems* 2022）：** 通过奇异值分解将极坐标 $N_r$ 个径向圆环（`108`）线性重组为保留最高角度区分度的 $H_{\text{rad}}$ （$\ll N_r$）个主分量（二维圆环 `radial-SVD` 及三维球谐阶数 `degree-SVD`），直接压窄现有融合 WMMA 合成核前端批量 GEMM `[L+1, N·Q, K] @ [L+1, K, V]` 的内积维度 $K$，无需改动后端傅里叶合成核即可将径向收缩算力与常驻模板显存再压缩 `3×–6×`。
+- **Intel XPU 与 Apple Silicon Metal 后端及统一便携 Q49 Phase 1 运行器（`#3`、`#4`、`#11`）：** 将傅里叶与极坐标算子扩展至 Intel XPU（Arc B580，[`INTEL_XPU.md`](INTEL_XPU.md)）与 arm64 macOS 原生 Metal 着色器 + 单 MPS `RELION` 桥接（[`APPLE_SILICON.md`](APPLE_SILICON.md)，macOS 无需 Triton），并通过 `benchmarks/cryoem/repro10335/p1/run_portable.py` 统一 `xpu`、`cuda`（支持可选高低位交叉项 `split_synthesis`）与 `mps` 的单卡 Phase 1 执行（含 XPU `--deterministic` 断点逐字节一致模式）。
+- **数值正确性、小矩阵 CPU 性能与多进程测试隔离（`#2`、`#5`、`#6`、`#10`）：** 修复偶数盒分数像素平移零填充前破坏 `rFFT` 第 `0` 与 `D/2` 列厄米对称性的缺陷（`#6`，RTX 4060 Ti `D=128` 相对 L2 误差 `4.25e-1 → 4.32e-7`）；移除 Darwin 专用小矩阵 CPU GEMM 填充（`#5`）；修复原子检查点测试路径（`#2`）；新增 `benchmarks/scripts/run_tests.py` 实现双进程盲测审计钩子隔离与 `--interpreter-only` Triton CPU 解释器测试（`#10`）。
 
-- **跨型号 NVIDIA 显卡 `V1 / V2` 自动分发器实测校准：** 针对 Turing（`sm_75`）、Ada（`sm_89`）与 Blackwell（`sm_120`）不同片上 L2 缓存容量及批大小/盒尺寸组合，补齐带平移、颗粒权重与不同截断半径下的 `V1` 片上原子写与 `V2` 无锁 CSR Gather 切换阈值实测标定，替换当前基于早期静态基准的启发式规则表。
-- **Blackwell（`sm_120`）高 SM 规模下的无 `Split-K` E-step 归约与 CSR 预处理融合：** 在 170-SM 等大规模流多处理器架构（如 RTX 5090）上，扩大单波寄存器直归约覆盖范围以消除 `Split-K` 分块重复访存与全局分数原子累加（$D=320$ 下可省去约 `2,038` 万次分数原子操作，分块操作数请求降低 `2.86×–4.00×`），并将 M-step 的 4 次 CSR 砖块索引前置内核启动进一步融合以降低小批次调度开销。
+**已有部分进展及后续待完成计划：**
+
+- **小蛋白（`EMPIAR-10335`）Stage 0（`2D Class`）质量攻关、自适应位移—取向搜索与 80S Stage 0 降耗（部分进展，仍为开放重点）：**
+  - *已落地进展：* `#9` 新增可选半集独立径向平移预居中（`triton_cryoem/radial_center.py`，`refine_radial_centers`），在未居中 `EMPIAR-10335` 上 0.73–1.82 s（GPU）即可将超出 `±10 px` 窗口的颗粒从 `5,456` 降至 `1,850`，下游单次 Phase 1 通过率由 `12–13/20` 提升至 `15–17/20`（配合失败后原图重试一次达 `19/20`）；`#7` 新增可选双起点 `C1` 预筛（`--pilot-seed`）；`#8`（`triton_cryoem/shift_budget.py`，`budget_shifts`）实现了无半集泄漏的固定总预算粗平移精确分配器。
+  - *仍待解决：* **自适应位移—取向联合搜索虽已有进展，但仍然是重要的开放问题**——`#8` 虽提高了保留粗后验质量，但在 60 组配对种子同等预算下未优于固定 top-25（`40/60` vs `42/60`），用于极坐标动态剪枝时三平台通过率均下降，因此继续保持 `Q49` 默认。同时，多蛋白通用盲测 Stage 0 集成以及压缩 9.3 万颗粒 80S 重构中 Stage 0（`21 分 42 秒`，占 `45.3%`）耗时仍待攻关。
+- **三维球谐 Wigner `d` 模板旋转与大 `V` 片上颗粒驻留分块调度（计划中）：** 在 `v0.2.1` 已落地的对偶 Brick-CSR 三维极坐标模板构建算子（$V=16,384$ 下 `0.33–0.56 s`）基础上，引入三维球谐 $\times$ 球 Bessel 展开 + Wigner `d` 旋转批量 GEMM，并重排大 `V` 分块打分循环使颗粒特征常驻片上缓存，进一步提升 $V \ge 16,384$ 下第一步径向 WMMA 的有效算力利用率。
+- **极坐标融合核前置径向重组压缩（`radial-SVD` / `degree-SVD`，Rangan, *Inverse Problems* 2022）（计划中）：** 通过奇异值分解将极坐标 $N_r$ 个径向圆环（`108`）线性重组为保留最高角度区分度的 $H_{\text{rad}}$ （$\ll N_r$）个主分量（二维圆环 `radial-SVD` 及三维球谐阶数 `degree-SVD`），直接压窄现有融合 WMMA 合成核前端批量 GEMM `[L+1, N·Q, K] @ [L+1, K, V]` 的内积维度 $K$，无需改动后端傅里叶合成核即可将径向收缩算力与常驻模板显存再压缩 `3×–6×`。
+- **跨型号 NVIDIA 显卡 `V1 / V2` 自动分发器实测校准（部分进展）：** `#1` 已合入面向 Turing/Ada/Blackwell 的无平移线性默认表，并为 RTX 5090 大盒尺寸（`D = 192, 256, 320`）增加按硬件与软件栈缓存的可选本地实测校准（`benchmark_dispatch.py --calibrate-mstep`）；`#3` 已完成 Intel Arc B580（XPU）五档盒尺寸阈值实测标定。后续仍需补齐 RTX 5090 实机端到端校准复核，以及带平移、颗粒权重与不同截断半径下的跨架构切换阈值标定。
+- **Blackwell（`sm_120`）高 SM 规模下的无 `Split-K` E-step 归约与 CSR 预处理融合（部分进展 / 计划中）：** `#1` 已在 Ada（`sm_89`）满足每 SM ≥ 1 block 时切回直接归约（避开 `Split-K`）；在 170-SM Blackwell（`sm_120`，如 RTX 5090）上扩大单波寄存器直归约覆盖范围（$D=320$ 下可省去约 `2,038` 万次分数原子操作，分块操作数请求降低 `2.86×–4.00×`）及 M-step 4 阶段 CSR 砖块预处理内核融合仍待实现。
 
 ---
 

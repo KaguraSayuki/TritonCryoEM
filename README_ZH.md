@@ -121,7 +121,7 @@
 
 ## 版本说明
 
-完整版本历史见 [docs/ROADMAP_ZH.md](docs/ROADMAP_ZH.md)。
+完整版本历史见 [docs/ROADMAP_ZH.md](docs/ROADMAP_ZH.md)，`v0.2.3` 后续已合入补丁（`PR #1`–`#11`）详见 [docs/PATCHES_V02X_ZH.md](docs/PATCHES_V02X_ZH.md)。
 
 ### `v0.2.3` —— 因式化 Stage 0–Phase 3 算子体系
 
@@ -509,7 +509,8 @@ triton-cryoem/
 │   ├── EMPIAR_10786.md / _ZH.md         # 图 3（A 类 GPCR）的分步复现教程
 │   ├── V023_ACTIVE_OPERATORS.md / _ZH.md # 当前活跃算子数学实现
 │   ├── OPERATOR_SELECTION_GUIDE*.md     # 针对大复合物、小蛋白与膜蛋白的分步算子方案
-│   ├── ROADMAP.md / ROADMAP_ZH.md       # 各版本里程碑（`v0.1.x` -> `v0.2.3` -> `v0.3.0`）
+│   ├── ROADMAP.md / ROADMAP_ZH.md       # 各版本里程碑（`v0.1.x` -> `v0.2.x` -> `v0.3.0`）
+│   ├── PATCHES_V02X.md / _ZH.md         # 已合入 `v0.2.x` 补丁说明汇总（`PR #1`–`#11`）与开放问题说明
 │   ├── ASYNC_HETEROGENEOUS_ARCHITECTURE*.md # 解耦式高校/实验室异构 GPU 池架构蓝图
 │   └── BENCHMARK_REPORT.md / _ZH.md     # 完整 Roofline、ISA 与算子技术报告
 ├── figures/                             # 统一 300-DPI 图集（基线图 + v020/ 子目录）
