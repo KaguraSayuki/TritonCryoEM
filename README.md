@@ -35,20 +35,25 @@ triton-cryoem-agent probe
 
 Platform-specific setup: [Apple Silicon Metal](docs/APPLE_SILICON.md) (no Triton required) · [Intel Arc XPU](docs/INTEL_XPU.md) · [Windows / Linux ROCm & CUDA](#platform-specific-installation).
 
-> [!TIP]
-> **For AI / Autonomous Agents (Start Here — Minimal Tokens):**
-> 1. **Do not reinvent kernels or dump bulk data:** Never hand-code 3D Fourier slicing, backprojection, 2D CTF, micelle deflation, or FSC, and never `cat` binary `.mrc`/`.mrcs` stacks or bulk `data_particles` `.star` rows into context.
-> 2. **Use the verified JSON CLI (`triton-cryoem-agent`) or `triton_cryoem.autograd` directly** (exit codes: `0` success, `2` failed STAR audit, `1` invalid input/runtime error; `run` defaults to dry-run — add `--execute` to run):
-> ```bash
-> triton-cryoem-agent primitives                                                           # exact verified API signatures (trust, don't dump source)
-> triton-cryoem-agent schema                                                               # machine-readable 6-tool JSON schema (works outside checkout)
-> triton-cryoem-agent probe                                                                # detect ROCm / CUDA / XPU / MPS / CPU
-> triton-cryoem-agent inspect  --star-path data.star                                       # safe metadata + micelle check
-> triton-cryoem-agent audit    --star-path data.star                                       # half-set leakage (incl. hard links) & CTF audit
-> triton-cryoem-agent run      --mode refine --in-parts data.star --in-3dref ref.mrc --out-dir out/
-> triton-cryoem-agent evaluate --half1 out/half1.mrc --half2 out/half2.mrc                 # grid check + Chen 2013 gold-standard FSC
-> ```
-> 3. **Load only one file matching your task:** [AGENTS.md](AGENTS.md) · [agent_kit/tools_schema.json](agent_kit/tools_schema.json) · Ops: [`cryoem-autonomous-ops`](skills/cryoem-autonomous-ops/SKILL.md) · Autograd: [`differentiable-cryoem`](skills/differentiable-cryoem/SKILL.md) · Kernels: [`triton-kernel-contract`](skills/triton-kernel-contract/SKILL.md).
+<details>
+<summary><strong>For AI / Autonomous Agents</strong> — minimal-token JSON CLI (<code>triton-cryoem-agent</code>), schemas &amp; skills (see <code>AGENTS.md</code>)</summary>
+
+1. **Do not reinvent kernels or dump bulk data:** Never hand-code 3D Fourier slicing, backprojection, 2D CTF, micelle deflation, or FSC, and never `cat` binary `.mrc`/`.mrcs` stacks or bulk `data_particles` `.star` rows into context.
+2. **Use the verified JSON CLI (`triton-cryoem-agent`) or `triton_cryoem.autograd` directly** (exit codes: `0` success, `2` failed STAR audit, `1` invalid input/runtime error; `run` defaults to dry-run — add `--execute` to run):
+
+```bash
+triton-cryoem-agent primitives                                                           # exact verified API signatures (trust, don't dump source)
+triton-cryoem-agent schema                                                               # machine-readable 6-tool JSON schema (works outside checkout)
+triton-cryoem-agent probe                                                                # detect ROCm / CUDA / XPU / MPS / CPU
+triton-cryoem-agent inspect  --star-path data.star                                       # safe metadata + micelle check
+triton-cryoem-agent audit    --star-path data.star                                       # half-set leakage (incl. hard links) & CTF audit
+triton-cryoem-agent run      --mode refine --in-parts data.star --in-3dref ref.mrc --out-dir out/
+triton-cryoem-agent evaluate --half1 out/half1.mrc --half2 out/half2.mrc                 # grid check + Chen 2013 gold-standard FSC
+```
+
+3. **Load only one file matching your task:** [AGENTS.md](AGENTS.md) · [agent_kit/tools_schema.json](agent_kit/tools_schema.json) · Ops: [`cryoem-autonomous-ops`](skills/cryoem-autonomous-ops/SKILL.md) · Autograd: [`differentiable-cryoem`](skills/differentiable-cryoem/SKILL.md) · Kernels: [`triton-kernel-contract`](skills/triton-kernel-contract/SKILL.md).
+
+</details>
 
 ---
 

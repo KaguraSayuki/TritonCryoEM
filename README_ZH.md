@@ -35,20 +35,25 @@ triton-cryoem-agent probe
 
 各平台安装说明：[Apple Silicon 原生 Metal](docs/APPLE_SILICON.md)（无需安装 Triton） · [Intel Arc XPU](docs/INTEL_XPU.md) · [Windows / Linux ROCm 与 CUDA](#各平台安装方式)。
 
-> [!TIP]
-> **供 AI / 自主智能体快速上手（最小 Token 路径）：**
-> 1. **禁止重复造轮子与倾倒大数据**：切勿手写三维傅里叶切片、反投影、二维 CTF、胶束扣除或 FSC，切勿直接 `cat` 二进制 `.mrc`/`.mrcs` 堆栈或大批量 `data_particles` `.star` 行进上下文。
-> 2. **直接调用已验证的纯 JSON CLI（`triton-cryoem-agent`）或 `triton_cryoem.autograd`**（退出码：`0` 成功、`2` STAR 审计失败、`1` 输入或运行错误；`run` 默认 dry-run，加 `--execute` 实际执行）：
-> ```bash
-> triton-cryoem-agent primitives                                                           # 获取全部已验证原语签名（勿通读源码）
-> triton-cryoem-agent schema                                                               # 导出完整 6 工具 JSON Schema（独立 wheel 可用）
-> triton-cryoem-agent probe                                                                # 探测 ROCm / CUDA / XPU / MPS / CPU
-> triton-cryoem-agent inspect  --star-path data.star                                       # 安全元数据与胶束诊断
-> triton-cryoem-agent audit    --star-path data.star                                       # 半集物理切片防泄漏（含硬链接）与 CTF 审计
-> triton-cryoem-agent run      --mode refine --in-parts data.star --in-3dref ref.mrc --out-dir out/
-> triton-cryoem-agent evaluate --half1 out/half1.mrc --half2 out/half2.mrc                 # 半图网格一致性校验 + Chen 2013 金标准 FSC
-> ```
-> 3. **按任务仅加载对应一份文档**：[AGENTS.md](AGENTS.md) · [agent_kit/tools_schema.json](agent_kit/tools_schema.json) · 流程编排：[`cryoem-autonomous-ops`](skills/cryoem-autonomous-ops/SKILL.md) · 可微建模：[`differentiable-cryoem`](skills/differentiable-cryoem/SKILL.md) · 内核开发：[`triton-kernel-contract`](skills/triton-kernel-contract/SKILL.md)。
+<details>
+<summary><strong>供 AI / 自主智能体快速上手</strong> — 最小 Token 纯 JSON CLI（<code>triton-cryoem-agent</code>）、Schema 与技能路由（详见 <code>AGENTS.md</code>）</summary>
+
+1. **禁止重复造轮子与倾倒大数据**：切勿手写三维傅里叶切片、反投影、二维 CTF、胶束扣除或 FSC，切勿直接 `cat` 二进制 `.mrc`/`.mrcs` 堆栈或大批量 `data_particles` `.star` 行进上下文。
+2. **直接调用已验证的纯 JSON CLI（`triton-cryoem-agent`）或 `triton_cryoem.autograd`**（退出码：`0` 成功、`2` STAR 审计失败、`1` 输入或运行错误；`run` 默认 dry-run，加 `--execute` 实际执行）：
+
+```bash
+triton-cryoem-agent primitives                                                           # 获取全部已验证原语签名（勿通读源码）
+triton-cryoem-agent schema                                                               # 导出完整 6 工具 JSON Schema（独立 wheel 可用）
+triton-cryoem-agent probe                                                                # 探测 ROCm / CUDA / XPU / MPS / CPU
+triton-cryoem-agent inspect  --star-path data.star                                       # 安全元数据与胶束诊断
+triton-cryoem-agent audit    --star-path data.star                                       # 半集物理切片防泄漏（含硬链接）与 CTF 审计
+triton-cryoem-agent run      --mode refine --in-parts data.star --in-3dref ref.mrc --out-dir out/
+triton-cryoem-agent evaluate --half1 out/half1.mrc --half2 out/half2.mrc                 # 半图网格一致性校验 + Chen 2013 金标准 FSC
+```
+
+3. **按任务仅加载对应一份文档**：[AGENTS.md](AGENTS.md) · [agent_kit/tools_schema.json](agent_kit/tools_schema.json) · 流程编排：[`cryoem-autonomous-ops`](skills/cryoem-autonomous-ops/SKILL.md) · 可微建模：[`differentiable-cryoem`](skills/differentiable-cryoem/SKILL.md) · 内核开发：[`triton-kernel-contract`](skills/triton-kernel-contract/SKILL.md)。
+
+</details>
 
 ---
 
