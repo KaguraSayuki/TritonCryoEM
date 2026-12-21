@@ -13,6 +13,8 @@ memory or dumping verbose logs, and degrade gracefully when optional GPU package
 from __future__ import annotations
 
 import argparse
+from functools import wraps
+from importlib import resources
 import importlib.util
 import json
 import math
@@ -24,146 +26,27 @@ import sys
 import time
 from typing import Any
 
+from ._particle_inputs import ImageKey, StackResolver, particle_table
+from ._star import integer, read_star
+
 __version__ = "0.2.3"
 
 _VALID_MODES = ("class2d", "abinitio", "global", "reconstruct", "refine", "blind")
 
 
-# ---------------------------------------------------------------------------
-# Lightweight zero-Triton STAR metadata parser (mirrors relion/star_io.py)
-# ---------------------------------------------------------------------------
-
-def _iter_star_tokens(text: str):
-    lines = iter(enumerate(text.splitlines(), 1))
-    for line_number, line in lines:
-        if line.startswith(";"):
-            parts = [line[1:]]
-            for _, next_line in lines:
-                if next_line.startswith(";"):
-                    if next_line[1:].strip():
-                        raise ValueError("Text after STAR semicolon delimiter")
-                    break
-                parts.append(next_line)
-            else:
-                raise ValueError("Unterminated STAR text field")
-            yield "\n".join(parts), True
-            continue
-
-        i = 0
-        n = len(line)
-        while i < n:
-            if line[i].isspace():
-                i += 1
-                continue
-            if line[i] == "#":
-                break
-            if line[i] in "'\"":
-                quote, start = line[i], i + 1
-                i += 1
-                while i < n:
-                    if line[i] == quote and (i + 1 == n or line[i + 1].isspace()):
-                        yield line[start:i], True
-                        i += 1
-                        break
-                    i += 1
-                else:
-                    raise ValueError(f"Unclosed STAR quote on line {line_number}")
-            else:
-                start = i
-                while i < n and not line[i].isspace():
-                    i += 1
-                yield line[start:i], False
-
-
-def _is_star_control(tok: tuple[str, bool]) -> bool:
-    val, quoted = tok
-    low = val.lower()
-    return not quoted and (
-        val.startswith("_")
-        or low.startswith("data_")
-        or low in {"loop_", "stop_", "global_"}
-        or low.startswith("save_")
-    )
-
-
-def _parse_star_blocks(path: str | Path) -> list[dict[str, Any]]:
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
-    tokens = list(_iter_star_tokens(text))
-    blocks: list[dict[str, Any]] = []
-    cur: dict[str, Any] | None = None
-    i = 0
-    n = len(tokens)
-    while i < n:
-        val, quoted = tokens[i]
-        low = val.lower()
-        if not quoted and low.startswith("data_"):
-            cur = {"name": val[5:], "values": {}, "loops": []}
-            blocks.append(cur)
-            i += 1
-            continue
-        if cur is None:
-            i += 1
-            continue
-        if not quoted and low == "loop_":
-            i += 1
-            cols: list[str] = []
-            while i < n and not tokens[i][1] and tokens[i][0].startswith("_"):
-                col = tokens[i][0].split("#", 1)[0]
-                cols.append(col)
-                i += 1
-            rows: list[dict[str, str]] = []
-            if cols:
-                ncol = len(cols)
-                while i < n and not _is_star_control(tokens[i]):
-                    if i + ncol > n:
-                        raise ValueError("Truncated row in STAR loop_")
-                    rows.append({cols[j]: tokens[i + j][0] for j in range(ncol)})
-                    i += ncol
-            cur["loops"].append({"columns": cols, "rows": rows})
-            continue
-        if not quoted and val.startswith("_") and i + 1 < n:
-            cur["values"][val.split("#", 1)[0]] = tokens[i + 1][0]
-            i += 2
-            continue
-        i += 1
-    return blocks
-
-
-def _extract_star_tables(star_path: str | Path) -> tuple[dict[int, dict[str, str]], dict[str, Any], list[str], list[dict[str, str]]]:
-    blocks = _parse_star_blocks(star_path)
-    optics: dict[int, dict[str, str]] = {}
-    for blk in blocks:
-        if blk["name"] != "optics":
-            continue
-        for loop in blk["loops"]:
-            if "_rlnOpticsGroup" not in loop["columns"]:
-                continue
-            for row in loop["rows"]:
-                gid = int(float(row["_rlnOpticsGroup"]))
-                optics[gid] = dict(blk["values"], **row)
-
-    candidates = [
-        (blk, loop)
-        for blk in blocks
-        for loop in blk["loops"]
-        if "_rlnImageName" in loop["columns"]
-    ]
-    if len(candidates) != 1:
-        raise ValueError(f"Expected exactly one particle loop with _rlnImageName, found {len(candidates)}")
-    blk, loop = candidates[0]
-    return optics, blk["values"], loop["columns"], loop["rows"]
-
-
-def _resolve_stack_path(stack_name: str, star_path: Path) -> Path:
-    raw = Path(stack_name)
-    if raw.is_absolute():
-        return raw
-    rel_star = star_path.parent / raw
-    if rel_star.exists():
-        return rel_star
-    if raw.exists():
-        return raw
-    return rel_star
+def _input_errors(*, audit=False):
+    """Keep malformed files and unresolved inputs in the public JSON error contract."""
+    def decorate(func):
+        @wraps(func)
+        def checked(*args, **kwargs):
+            try:
+                return func(*args, **kwargs)
+            except (OSError, ValueError, KeyError, ArithmeticError, IndexError) as exc:
+                if audit:
+                    return {"status": "error", "passed": False, "errors": [str(exc)], "warnings": []}
+                return {"status": "error", "error": str(exc)}
+        return checked
+    return decorate
 
 
 def _safe_float(row: dict[str, str], key: str, default: float | None = None) -> float | None:
@@ -314,6 +197,7 @@ def list_verified_primitives() -> dict[str, Any]:
 # 3. inspect_dataset
 # ---------------------------------------------------------------------------
 
+@_input_errors()
 def inspect_dataset(
     star_path: str | Path,
     *,
@@ -327,7 +211,9 @@ def inspect_dataset(
     if not path.exists():
         return {"status": "error", "error": f"STAR file not found: {path}"}
 
-    optics, blk_vals, cols, rows = _extract_star_tables(path)
+    block, loop, optics = particle_table(read_star(path))
+    blk_vals, cols, rows = block.values, loop.columns, loop.rows
+    stacks = StackResolver(path)
     n_particles = len(rows)
     if n_particles == 0:
         return {"status": "error", "error": f"No particle rows found in {path}"}
@@ -346,10 +232,11 @@ def inspect_dataset(
 
     for row in rows:
         meta = dict(blk_vals)
-        if optics and "_rlnOpticsGroup" in row:
-            gid = int(float(row["_rlnOpticsGroup"]))
-            if gid in optics:
-                meta.update(optics[gid])
+        if optics:
+            gid = integer(row, "_rlnOpticsGroup")
+            if gid not in optics:
+                raise ValueError(f"Unknown _rlnOpticsGroup {gid}")
+            meta.update(optics[gid])
         meta.update(row)
 
         if "_rlnImagePixelSize" in meta:
@@ -371,14 +258,8 @@ def inspect_dataset(
             h = str(row["_rlnRandomSubset"]).strip()
             half_counts[h] = half_counts.get(h, 0) + 1
 
-        img_name = row["_rlnImageName"]
-        if "@" in img_name:
-            idx_s, stack_s = img_name.split("@", 1)
-            idx0 = int(idx_s) - 1
-        else:
-            idx0, stack_s = 0, img_name
-        st_path = _resolve_stack_path(stack_s, path)
-        stack_map.setdefault(st_path, []).append(idx0)
+        stack, idx0 = stacks.image(row["_rlnImageName"])
+        stack_map.setdefault(stack.path, []).append(idx0)
 
     missing_stacks = [str(p) for p in stack_map if not p.exists()]
     warnings_list: list[str] = []
@@ -494,11 +375,18 @@ def inspect_dataset(
 
 def audit_star_integrity(star_path: str | Path) -> dict[str, Any]:
     """Audit a RELION .star file for half-set leakage, invalid CTF values, and shift outliers."""
+    return _audit_star(star_path, check_shifts=True)
+
+
+@_input_errors(audit=True)
+def _audit_star(star_path: str | Path, *, check_shifts: bool) -> dict[str, Any]:
     path = Path(star_path)
     if not path.exists():
         return {"status": "error", "passed": False, "errors": [f"STAR file not found: {path}"], "warnings": []}
 
-    optics, blk_vals, cols, rows = _extract_star_tables(path)
+    block, loop, optics = particle_table(read_star(path))
+    blk_vals, cols, rows = block.values, loop.columns, loop.rows
+    stacks = StackResolver(path)
     errors: list[str] = []
     warnings_list: list[str] = []
 
@@ -506,7 +394,7 @@ def audit_star_integrity(star_path: str | Path) -> dict[str, Any]:
         errors.append(f"At least 2 particles are required for gold-standard half-sets, got {len(rows)}.")
 
     has_halfsets = "_rlnRandomSubset" in cols
-    seen_half: dict[str, int] = {}
+    seen_half: dict[ImageKey, int] = {}
     cross_half_leaks = 0
     invalid_half_vals = 0
     bad_ctf_rows = 0
@@ -516,28 +404,29 @@ def audit_star_integrity(star_path: str | Path) -> dict[str, Any]:
 
     for row_idx, row in enumerate(rows, 1):
         meta = dict(blk_vals)
-        if optics and "_rlnOpticsGroup" in row:
-            gid = int(float(row["_rlnOpticsGroup"]))
+        if optics:
+            gid = integer(row, "_rlnOpticsGroup")
             if gid not in optics:
                 errors.append(f"Unknown _rlnOpticsGroup {gid}")
                 break
             meta.update(optics[gid])
         meta.update(row)
 
+        stack, index = stacks.image(row["_rlnImageName"])
+        ident = (stack.identity, index)
         if has_halfsets:
             try:
-                h = int(float(row["_rlnRandomSubset"]))
+                h = integer(row, "_rlnRandomSubset")
             except ValueError:
-                invalid_half_vals += 1
                 h = -1
             if h not in (1, 2):
                 invalid_half_vals += 1
             else:
                 half_counts[h] += 1
-                ident = row["_rlnImageName"].strip()
-                if ident in seen_half and seen_half[ident] != h:
+                if seen_half.setdefault(ident, h) != h:
                     cross_half_leaks += 1
-                seen_half[ident] = h
+        else:
+            seen_half[ident] = 0
 
         ctf_invalid = False
         try:
@@ -567,6 +456,8 @@ def audit_star_integrity(star_path: str | Path) -> dict[str, Any]:
                     "amp_contrast": meta.get("_rlnAmplitudeContrast"),
                 })
 
+        if not check_shifts:
+            continue
         px = _safe_float(meta, "_rlnImagePixelSize")
         box = _safe_float(meta, "_rlnImageSize")
         if px and box and box > 0:
@@ -575,6 +466,11 @@ def audit_star_integrity(star_path: str | Path) -> dict[str, Any]:
             if sx is not None and sy is not None and math.hypot(sx, sy) > 0.25 * box:
                 large_shift_rows += 1
 
+    if stacks.missing:
+        warnings_list.append(f"{len(stacks.missing)} stack(s) missing. Only metadata was checked for "
+                             "those paths. Physical aliases cannot be ruled out.")
+    if not has_halfsets and len(seen_half) < 2:
+        errors.append("Need two distinct particles for two halves.")
     if cross_half_leaks > 0:
         errors.append(
             f"GOLD-STANDARD LEAKAGE: {cross_half_leaks} duplicate particle(s) appear in both _rlnRandomSubset 1 and 2."
@@ -608,6 +504,8 @@ def audit_star_integrity(star_path: str | Path) -> dict[str, Any]:
             "has_halfsets": has_halfsets,
             "halfset_counts": half_counts if has_halfsets else None,
             "cross_half_leaks": cross_half_leaks,
+            "missing_stack_count": len(stacks.missing),
+            "invalid_half_rows": invalid_half_vals,
             "bad_ctf_rows": bad_ctf_rows,
             "bad_ctf_examples": bad_ctf_examples,
             "large_shift_rows": large_shift_rows,
@@ -621,6 +519,7 @@ def audit_star_integrity(star_path: str | Path) -> dict[str, Any]:
 # 5. evaluate_halfmaps
 # ---------------------------------------------------------------------------
 
+@_input_errors()
 def evaluate_halfmaps(
     half1_path: str | Path,
     half2_path: str | Path,
@@ -638,26 +537,15 @@ def evaluate_halfmaps(
     """Compute gold-standard Chen (2013) FSC, Guinier B-factor, and optional cross-half symmetry."""
     import mrcfile
     import numpy as np
+    from ._map_grid import read_registered_maps
     from .postprocess import postprocess_half_maps
 
     p1, p2 = Path(half1_path), Path(half2_path)
     if not p1.exists() or not p2.exists():
         return {"status": "error", "error": f"Half-map not found: {p1} or {p2}"}
 
-    with mrcfile.open(p1, permissive=False) as h1:
-        a = np.asarray(h1.data, dtype=np.float32).copy()
-        vox1 = float(h1.voxel_size["x"])
-    with mrcfile.open(p2, permissive=False) as h2:
-        b = np.asarray(h2.data, dtype=np.float32).copy()
-
-    apix = float(pixel_size_A) if pixel_size_A is not None else vox1
-    if not math.isfinite(apix) or apix <= 0.0:
-        return {"status": "error", "error": "Positive pixel_size_A is required (not found in MRC header)."}
-
-    mask_arr = None
-    if mask_path is not None:
-        with mrcfile.open(mask_path, permissive=False) as hm:
-            mask_arr = np.asarray(hm.data, dtype=np.float32).copy()
+    a, b, mask_arr, grid = read_registered_maps(p1, p2, mask_path, pixel_size_A)
+    apix = grid.pixel
 
     merged, summary = postprocess_half_maps(
         a,
@@ -677,6 +565,8 @@ def evaluate_halfmaps(
             hm.set_data(np.ascontiguousarray(merged, dtype=np.float32))
             hm.set_volume()
             hm.voxel_size = apix
+            hm.header.nxstart, hm.header.nystart, hm.header.nzstart = grid.start
+            hm.header.origin.x, hm.header.origin.y, hm.header.origin.z = grid.origin
         artifacts["sharpened_mrc"] = str(out_p)
 
     sym_report = None
@@ -780,7 +670,31 @@ def run_stage(
     if in_mask is not None and not Path(in_mask).exists():
         return {"status": "error", "error": f"Input mask not found: {in_mask}"}
 
+    warnings_list = []
     resolved_device = probe_hardware()["recommended_device"] if device == "auto" else device
+    if device == "auto" and resolved_device.startswith("xpu"):
+        resolved_device = "cpu"
+        warnings_list.append("RELION stages do not support Intel XPU. Selected CPU for this stage.")
+    targets = [resolved_device, *(devices or "").split(",")]
+    if any(target.strip().lower().startswith("xpu") for target in targets):
+        return {"status": "error", "error": "RELION stages do not support Intel XPU. Use CPU, CUDA/HIP or MPS."}
+
+    # The stage and input being audited must be the ones the child will receive.
+    for arg in extra_args or ():
+        flag = str(arg).split("=", 1)[0]
+        if flag.startswith("--") and any(opt.startswith(flag) for opt in
+                                         ("--mode", "--in_parts", "--device", "--devices")):
+            return {"status": "error", "error": f"Set {flag} via the named stage argument."}
+    if mode in {"reconstruct", "refine", "global", "blind"}:
+        # Blind and reference-seeded global runs discard all STAR pose priors.
+        check_shifts = mode != "blind" and not (mode == "global" and in_3dref is not None)
+        audit = _audit_star(parts_p, check_shifts=check_shifts)
+        if not audit["passed"]:
+            return {"status": "error", "error": "STAR audit failed", "audit": audit}
+        warnings_list.extend(audit["warnings"])
+        if not dry_run and audit["summary"]["missing_stack_count"]:
+            return {"status": "error", "error": "Missing particle stacks", "audit": audit}
+
     cmd = [
         sys.executable, "-m", "triton_cryoem.relion_bridge",
         "--mode", mode, "--in_parts", str(parts_p), "--o", str(out_p),
@@ -810,6 +724,7 @@ def run_stage(
             "mode": mode,
             "device": resolved_device,
             "command": cmd,
+            "warnings": warnings_list,
             "out_dir": str(out_p),
             "note": "Re-run with dry_run=False to execute with TQDM_DISABLE=1 and file logging.",
         }
@@ -832,6 +747,7 @@ def run_stage(
     return {
         "status": "ok" if proc.returncode == 0 else "error",
         "exit_code": int(proc.returncode),
+        "warnings": warnings_list,
         "mode": mode,
         "device": resolved_device,
         "wall_s": wall_s,
@@ -843,14 +759,13 @@ def run_stage(
 
 def load_tools_schema() -> dict[str, Any]:
     """Load the repository's canonical OpenAI/MCP-compatible JSON tool schema."""
-    candidates = [
-        Path(__file__).resolve().parents[1] / "agent_kit" / "tools_schema.json",
-        Path.cwd() / "agent_kit" / "tools_schema.json",
-    ]
-    for cand in candidates:
-        if cand.exists():
-            return json.loads(cand.read_text(encoding="utf-8"))
-    return {"status": "error", "error": "agent_kit/tools_schema.json not found"}
+    resource = resources.files("triton_cryoem").joinpath("agent_kit", "tools_schema.json")
+    if not resource.is_file():
+        # Source/editable checkout. Never trust a schema from the caller's cwd.
+        resource = Path(__file__).resolve().parents[1] / "agent_kit" / "tools_schema.json"
+    if not resource.is_file():
+        return {"status": "error", "error": "agent_kit/tools_schema.json not found"}
+    return json.loads(resource.read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------------------
@@ -871,8 +786,13 @@ def _dispatch_json(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     return fn(args) if fn is not None else {"status": "error", "error": f"Unknown tool {tool!r}"}
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+class _JsonParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def _parse_and_dispatch(argv):
+    parser = _JsonParser(
         prog="triton-cryoem-agent",
         description="Standardized JSON-only AI agent interface for TritonCryoEM.",
     )
@@ -925,6 +845,8 @@ def main(argv: list[str] | None = None) -> int:
     ns = parser.parse_args(argv)
     if ns.args_json is not None:
         kwargs = json.loads(ns.args_json)
+        if not isinstance(kwargs, dict):
+            raise ValueError("--args-json must be a JSON object")
     elif ns.tool == "inspect":
         kwargs = {"star_path": ns.star_path, "max_micelle_samples": ns.max_micelle_samples, "run_micelle_check": not ns.no_micelle_check}
     elif ns.tool == "audit":
@@ -948,9 +870,19 @@ def main(argv: list[str] | None = None) -> int:
     else:
         kwargs = {}
 
-    result = _dispatch_json(ns.tool, kwargs)
-    print(json.dumps(result, indent=2, ensure_ascii=False))
-    return 0 if result.get("status") != "error" else 1
+    return _dispatch_json(ns.tool, kwargs)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Exit 0 on success, 2 for a rejected audit, 1 for input or execution errors."""
+    try:
+        result = _parse_and_dispatch(argv)
+        output = json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False)
+    except Exception as exc:
+        print(json.dumps({"status": "error", "error": str(exc)}))
+        return 1
+    print(output)
+    return {"error": 1, "failed": 2}.get(result.get("status"), 0)
 
 
 __all__ = [

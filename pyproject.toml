@@ -41,13 +41,19 @@ triton-cryoem-agent = "triton_cryoem.agent_api:main"
 [project.optional-dependencies]
 dev = [
   "pytest>=7.4",
+  "Pillow>=9.1",
+  "matplotlib>=3.6",
+  "setuptools>=64",
+  "wheel",
+  "packaging",
   "scipy>=1.10",
   "mrcfile>=1.5",
 ]
 
 [tool.setuptools]
-packages = ["triton_cryoem", "triton_cryoem.relion", "triton_cryoem.legacy", "triton_cryoem.metal"]
-package-data = {"triton_cryoem.metal" = ["*.metal"]}
+packages = ["triton_cryoem", "triton_cryoem.relion", "triton_cryoem.legacy", "triton_cryoem.metal", "triton_cryoem.agent_kit"]
+package-dir = {"triton_cryoem.agent_kit" = "agent_kit"}
+package-data = {"triton_cryoem.metal" = ["*.metal"], "triton_cryoem.agent_kit" = ["tools_schema.json"]}
 py-modules = ["triton_cryoem_kernels"]
 
 [tool.pytest.ini_options]

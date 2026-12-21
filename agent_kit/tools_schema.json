@@ -72,7 +72,7 @@
     {
       "name": "audit_star_integrity",
       "cli_subcommand": "audit",
-      "description": "Audit a RELION .star file for gold-standard half-set leakage (_rlnRandomSubset duplicates), invalid CTF parameters, and shift outliers.",
+      "description": "Check half-set separation by file identity and slice index, CTF parameters and shift outliers. Missing stacks receive metadata checks only. Check passed and summary.missing_stack_count.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -103,12 +103,12 @@
           "pixel_size_A": {
             "type": ["number", "null"],
             "default": null,
-            "description": "Pixel size in Angstroms (optional; inferred from MRC header if omitted)."
+            "description": "Isotropic sampling in Angstroms. Fills missing values and must agree with all populated MRC headers."
           },
           "mask_path": {
             "type": ["string", "null"],
             "default": null,
-            "description": "Optional user soft solvent mask (.mrc)."
+            "description": "Optional soft solvent mask (.mrc) on the same grid as both half-maps."
           },
           "auto_mask": {
             "type": "boolean",
@@ -178,7 +178,8 @@
           },
           "device": {
             "type": "string",
-            "default": "auto"
+            "default": "auto",
+            "description": "RELION stages support CPU, CUDA/HIP and MPS. Auto selects CPU when XPU is the only accelerator."
           },
           "devices": {
             "type": ["string", "null"],

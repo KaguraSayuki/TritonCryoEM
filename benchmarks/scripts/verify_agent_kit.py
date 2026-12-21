@@ -106,7 +106,7 @@ def test_schema_and_skills() -> None:
         print(f"  - {f.relative_to(ROOT)}: {len(text.splitlines())} lines (~{est_tokens} est. tokens)  [PASS]")
 
 
-def _cli(*args: str) -> dict:
+def _cli(*args: str, expected_exit: int = 0) -> dict:
     proc = subprocess.run(
         [sys.executable, "-m", "triton_cryoem.agent_api", *args],
         cwd=str(ROOT),
@@ -114,6 +114,7 @@ def _cli(*args: str) -> dict:
         text=True,
         check=False,
     )
+    assert proc.returncode == expected_exit, (proc.returncode, proc.stdout, proc.stderr)
     assert proc.stdout.strip(), f"Empty stdout from CLI {args}; stderr={proc.stderr}"
     return json.loads(proc.stdout)
 
@@ -148,7 +149,7 @@ def test_live_api_and_cli() -> None:
         aud_ok = _cli("audit", "--star-path", str(clean_star))
         assert aud_ok["passed"] is True and aud_ok["summary"]["cross_half_leaks"] == 0
 
-        aud_bad = _cli("audit", "--star-path", str(leaked_star))
+        aud_bad = _cli("audit", "--star-path", str(leaked_star), expected_exit=2)
         assert aud_bad["passed"] is False and aud_bad["summary"]["cross_half_leaks"] == 1
         assert any("LEAKAGE" in e for e in aud_bad["errors"])
 

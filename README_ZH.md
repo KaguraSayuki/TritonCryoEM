@@ -47,6 +47,12 @@
 > ```
 > 按需仅加载所需文件：全局规则 [AGENTS.md](AGENTS.md)、机器可读 Schema [agent_kit/tools_schema.json](agent_kit/tools_schema.json)，以及按任务触发的 3 个轻量技能（`skills/cryoem-autonomous-ops/SKILL.md`、`skills/differentiable-cryoem/SKILL.md`、`skills/triton-kernel-contract/SKILL.md`）。
 
+**输入检查。** Agent CLI 成功时退出码为 0，STAR 审计未通过为 2，输入或运行错误为 1。缺失的栈只能检查元数据，审计会返回警告。需要确认物理文件身份时，请检查 `summary.missing_stack_count` 是否为 0。重构、精修、全局搜索与盲重构在试运行时也会审计，正式执行前要求栈文件齐全。
+
+相对栈路径会在 STAR 所在目录、各级父目录和工作目录中查找。如果匹配到不同文件，请改用绝对路径。同一个栈切片的硬链接视为同一颗粒。缺少 `_rlnRandomSubset` 时，新的分半方法按栈相对 STAR 的路径和切片编号分组。如需复现旧版分组，请保留已经分配好的半集列。
+
+`evaluate` 要求两个不同的半图文件。两张半图及可选掩膜的采样应各向同性，轴顺序、原点和网格起点应一致。`--apix` 可补充缺失的采样间距，已有头信息冲突时应先修正。仅有 XPU 加速器时，Agent 会为 RELION 阶段选择 CPU 并报告原因。
+
 ![图 1 — TritonCryoEM v0.2.3 零先验 80S 核糖体盲重构（3.12 Å，47 分 53 秒）与沉积模型 3J79+3J7A 刚体嵌合](figures/v020/fig_v023_80S_blind_pdb_validation.png)
 <p align="center"><sub><em>图 1 — 零先验 80S 核糖体盲重构（EMPIAR-10028，93,396 颗粒，C1，单张 AMD RX 9070 XT，端到端墙钟 47 分 53 秒，峰值已分配显存 4.08 GiB）：(A) 手性校正后的盲重构密度图（盲重构原始输出与 EMD-2660 手性相反）与沉积模型 3J79（60S）+ 3J7A（40S）的刚体嵌合，未移动任何原子（地图—模型 FSC₀.₅ = 3.69 Å，CC<sub>mask</sub> = 0.663；774 个芳香族残基的局部 CC 中位数 0.768）；(B–D) 4× 傅里叶插值等值网格特写（仅为显示上采样）：60S 链 U 芳香族螺旋（Phe50–Phe53）、链 K 堆叠酚环（Tyr166–Tyr167）与一段 rRNA 碱基对双链；(E) 经相位随机化校正的半图 FSC（Chen et al., 2013），0.143 阈值下 3.12 Å；(F) 端到端分阶段耗时拆解（Stage 0 占 45.3%）。</em></sub></p>
 
