@@ -23,7 +23,7 @@
 
 | 目标 | 入口 | 成本 |
 |---|---|---|
-| 阅读方法论文预印本（`v0.2.3`） | [paper/TritonCryoEM_v023_Preprint.pdf](paper/TritonCryoEM_v023_Preprint.pdf)（[LaTeX 源码](paper/manuscript_v023_draft.tex)） | 13 页英文双栏正式预印本 |
+| 阅读方法论文预印本（`v0.2.3`） | [paper/TritonCryoEM_v023_Preprint.pdf](paper/TritonCryoEM_v023_Preprint.pdf)（[LaTeX 源码](paper/manuscript_v023_draft.tex)） | 17 页英文双栏正式预印本 |
 | 检查 GPU 与 Python 环境是否可用 | [教程第 1 步](docs/EMPIAR_10028_ZH.md#1-先用四张合成颗粒检查环境)：四张合成颗粒、两项测试 | 数分钟，无需下载数据 |
 | 复现图 1（80S，3.12 Å） | [docs/EMPIAR_10028_ZH.md](docs/EMPIAR_10028_ZH.md)（[English](docs/EMPIAR_10028.md)） | 下载约 51 GiB，RX 9070 XT 上约 48 分钟 |
 | 复现图 2（链霉亲和素，2.64 Å） | [docs/EMPIAR_10335_ZH.md](docs/EMPIAR_10335_ZH.md)（[English](docs/EMPIAR_10335.md)） | 下载约 753 MB，RX 9070 XT 上 Phase 1–3 计算约 7.5 分钟 |
@@ -536,9 +536,9 @@ triton-cryoem/
 │   ├── fig1..fig4 & fig_workflow_*      # 核心算子示意、Roofline 与全栈 80S 总览
 │   └── v020/                            # v0.2.x 精修、从头建模、80S、10335 与 GPCR 图
 ├── paper/                               # v0.2.3 方法论文预印本 PDF、LaTeX 源码与配图
-│   ├── TritonCryoEM_v023_Preprint.pdf   # 13 页英文双栏正式预印本
+│   ├── TritonCryoEM_v023_Preprint.pdf   # 17 页英文双栏正式预印本
 │   ├── manuscript_v023_draft.tex        # 可直接编译的 LaTeX 源码
-│   └── fig{1,2,6}_v023_*_en.png         # 流程总览、核心算子架构与三平台跨厂商对比图
+│   └── fig{1,2,6,7,8}_v023_*_en.png     # 流程总览、核心算子、跨厂商、可微算子与程序接口对比图
 ├── benchmarks/                          # 分类的硬件与冷冻电镜基准测试套件
 │   ├── cryoem/                          # 真实生物数据管线 (EMPIAR-10028、EMPIAR-10335 与 EMPIAR-10786)
 │   ├── plotting/                        # 出图脚本、多卡汇总器与 README JSON 同步

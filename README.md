@@ -23,7 +23,7 @@
 
 | Goal | Entry point | Cost |
 |---|---|---|
-| Read the methodology preprint (`v0.2.3`) | [paper/TritonCryoEM_v023_Preprint.pdf](paper/TritonCryoEM_v023_Preprint.pdf) ([LaTeX source](paper/manuscript_v023_draft.tex)) | 13-page two-column PDF |
+| Read the methodology preprint (`v0.2.3`) | [paper/TritonCryoEM_v023_Preprint.pdf](paper/TritonCryoEM_v023_Preprint.pdf) ([LaTeX source](paper/manuscript_v023_draft.tex)) | 17-page two-column PDF |
 | Check that your GPU and Python environment work | [Tutorial step 1](docs/EMPIAR_10028.md#1-test-the-setup-with-four-synthetic-particles): four synthetic particles, two tests | A few minutes, no data download |
 | Reproduce Figure 1 (80S, 3.12 Å) | [docs/EMPIAR_10028.md](docs/EMPIAR_10028.md) ([中文](docs/EMPIAR_10028_ZH.md)) | ~51 GiB download, ~48 min on an RX 9070 XT |
 | Reproduce Figure 2 (streptavidin, 2.64 Å) | [docs/EMPIAR_10335.md](docs/EMPIAR_10335.md) ([中文](docs/EMPIAR_10335_ZH.md)) | ~753 MB download, ~7.5 min of Phase 1–3 compute on an RX 9070 XT |
@@ -536,9 +536,9 @@ triton-cryoem/
 │   ├── fig1..fig4 & fig_workflow_*      # Core operator schematics, Roofline & full-stack 80S overview
 │   └── v020/                            # v0.2.x refinement, Ab-Initio, 80S, 10335 & GPCR figures
 ├── paper/                               # v0.2.3 methodology preprint PDF, LaTeX source & figures
-│   ├── TritonCryoEM_v023_Preprint.pdf   # 13-page two-column English preprint
+│   ├── TritonCryoEM_v023_Preprint.pdf   # 17-page two-column English preprint
 │   ├── manuscript_v023_draft.tex        # Compilable LaTeX source
-│   └── fig{1,2,6}_v023_*_en.png         # Workflow, core operator & three-platform comparison figures
+│   └── fig{1,2,6,7,8}_v023_*_en.png     # Workflow, core, cross-platform, differentiable & agent figures
 ├── benchmarks/                          # Categorized hardware & cryo-EM benchmark suite
 │   ├── cryoem/                          # Real biological pipelines (EMPIAR-10028, EMPIAR-10335 & EMPIAR-10786)
 │   ├── plotting/                        # Figure renderers, multi-GPU aggregator & README JSON sync
