@@ -47,6 +47,12 @@
 > ```
 > Load only what you need: rules in [AGENTS.md](AGENTS.md), tool JSON schemas in [agent_kit/tools_schema.json](agent_kit/tools_schema.json), or one on-demand skill (`skills/cryoem-autonomous-ops/SKILL.md`, `skills/differentiable-cryoem/SKILL.md`, `skills/triton-kernel-contract/SKILL.md`).
 
+**Input checks.** The agent CLI exits with 0 on success, 2 for a failed STAR audit and 1 for invalid input or a runtime error. A metadata-only audit can warn about missing stacks. Check `summary.missing_stack_count` before relying on physical file identity. Reconstruction, refinement, global and blind stages also audit on dry-run and require the stacks on execution.
+
+Relative stack paths are checked against the STAR directory, its parents and the working directory. Use absolute paths if several different files match. Hard links to the same stack slice share a particle identity. With no `_rlnRandomSubset`, the new split uses STAR-relative paths and slice numbers. To reproduce an earlier split, retain the assigned subset column.
+
+For `evaluate`, supply distinct half-map files and a mask on the same grid if used. Sampling must be isotropic and axes, origins and grid starts must agree. `--apix` can supply missing sampling. Conflicting headers require correction before evaluation. On XPU-only systems the agent chooses CPU for RELION stages and reports the fallback.
+
 ![Figure 1 — TritonCryoEM v0.2.3 Zero-Prior Blind 80S Ribosome (3.12 Å, 47m 53s) & Rigid Atomic Fit vs. Deposited 3J79+3J7A](figures/v020/fig_v023_80S_blind_pdb_validation.png)
 <p align="center"><sub><em>Figure 1 — Zero-prior blind 80S ribosome reconstruction (EMPIAR-10028, 93,396 particles, C1, single AMD RX 9070 XT, 47 min 53 s total wall-clock, 4.08 GiB peak allocated VRAM): (A) handedness-corrected blind density map (the raw blind output has the opposite hand to EMD-2660) rigidly fitted against deposited 3J79 (60S) + 3J7A (40S) without moving any atom (map-to-model FSC<sub>0.5</sub> = 3.69 Å, CC<sub>mask</sub> = 0.663; median local CC 0.768 over 774 aromatic residues); (B–D) 4× Fourier-interpolated isomesh close-ups (display upsampling only) of 60S Chain U aromatic helix (Phe50–Phe53), Chain K stacked phenols (Tyr166–Tyr167), and an rRNA base-pair duplex; (E) phase-randomization-corrected half-map FSC (Chen et al., 2013), 3.12 Å at 0.143; (F) end-to-end stage breakdown (Stage 0 accounts for 45.3%).</em></sub></p>
 

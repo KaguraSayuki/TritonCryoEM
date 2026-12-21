@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 from pathlib import Path
 
@@ -10,6 +9,7 @@ import mrcfile
 import numpy as np
 import torch
 
+from .._particle_inputs import StackResolver, assign_halves, particle_table
 from .._refinement_common import fp64_device
 
 from ..ab_initio import evaluate_ctf, fourier_coordinates
@@ -19,7 +19,6 @@ from .star_io import (
     _check_axes,
     _check_supported_metadata,
     _evict_page_cache,
-    _resolve_input,
     euler_zyz_to_triton_R,
     integer,
     number,
@@ -49,33 +48,13 @@ class Particles:
                     for row in loop.rows:
                         for key in pose_keys:
                             row.pop(key, None)
-        candidates = [
-            (block, loop)
-            for block in self.blocks
-            for loop in block.loops
-            if "_rlnImageName" in loop.columns
-        ]
-        if len(candidates) != 1:
-            raise ValueError("Expected exactly one particle loop")
-        self.block, self.loop = candidates[0]
+        self.block, self.loop, optics = particle_table(self.blocks)
         self.rows = self.loop.rows
         if len(self.rows) < 2:
             raise ValueError("At least two particles are required")
-
-        optics = {}
-        optics_blocks = [b for b in self.blocks if b.name == "optics"]
-        for block in optics_blocks:
-            for loop in block.loops:
-                if "_rlnOpticsGroup" not in loop.columns:
-                    continue
-                for row in loop.rows:
-                    group = integer(row, "_rlnOpticsGroup")
-                    if group in optics:
-                        raise ValueError("Duplicate optics group")
-                    optics[group] = dict(block.values, **row)
-        self.modern = bool(optics_blocks)
-        if self.modern and not optics:
-            raise ValueError("Empty or malformed optics table")
+        self.modern = bool(optics)
+        stacks = StackResolver(self.path)
+        keys = []
 
         rotations, shifts, ctfs, pixels, norms = [], [], [], [], []
         self.identities, self.groups, self.sizes = [], {}, []
@@ -150,12 +129,9 @@ class Particles:
             norms.append(norm)
 
             image_name = row["_rlnImageName"]
-            if "@" in image_name:
-                index_text, stack_name = image_name.split("@", 1)
-                index = int(index_text) - 1
-            else:
-                index, stack_name = 0, image_name
-            stack = _resolve_input(stack_name, self.path)
+            resolved, index = stacks.image(image_name, require_file=True)
+            stack = resolved.path
+            keys.append((resolved.identity, index))
             if stack not in headers:
                 with mrcfile.mmap(stack, permissive=False) as handle:
                     _check_axes(handle, stack)
@@ -187,20 +163,14 @@ class Particles:
         self.assigned_subsets = "_rlnRandomSubset" not in self.loop.columns
 
         if self.assigned_subsets:
-            unique = sorted(
-                set(self.identities),
-                key=lambda identity: hashlib.sha256(repr(identity).encode("utf-8")).digest(),
-            )
-            if require_halfsets and len(unique) < 2:
-                raise ValueError("Need two distinct particles for two halves")
-            assignment = {identity: 1 + i % 2 for i, identity in enumerate(unique)}
-            self.half = np.array([assignment[x] for x in self.identities], dtype=np.int8)
+            halves = assign_halves(keys, stacks.labels, require_halfsets)
+            self.half = np.asarray(halves, dtype=np.int8)
         else:
             self.half = np.array([integer(row, "_rlnRandomSubset") for row in self.rows])
             if not np.isin(self.half, [1, 2]).all():
                 raise ValueError("Random subsets must be 1 or 2")
             seen = {}
-            for identity, half in zip(self.identities, self.half):
+            for identity, half in zip(keys, self.half):
                 if identity in seen and seen[identity] != half:
                     raise ValueError("Duplicate particle occurs in both halves")
                 seen[identity] = half
