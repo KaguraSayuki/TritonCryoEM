@@ -80,7 +80,7 @@ triton-cryoem-relion \
   --solvent_mask auto --wiener_filter 1 --oversample 1.5 --devices auto
 ```
 
-- **膜蛋白（去污剂胶束 / 纳米盘）：** 附加 `--micelle on`（或 `--micelle auto`，按半集独立计算 `P(35 Å)/P(8 Å)` 盲诊断自动开启），并可用 `--micelle_band 16,50` 调节抑制频带。
+- **膜蛋白（去污剂胶束 / 纳米盘）：** 依据已知实验缓冲液成分显式附加 `--micelle on`，并可用 `--micelle_band 16,50` 调节抑制频带。
 - **使用 RELION `MaskCreate` 生成的掩膜：** 传入 `--in_mask MaskCreate/job004/mask.mrc`。
 - **从 C1 半图自动检测点群对称性：** 附加 `--detect_sym 1`，跨半图对称性检验结果会写入 `fsc_summary.json`。
 - **严格逐位半集隔离：** 保持 `--wiener_filter 0`（`refine` 与 `reconstruct` 的默认值）时，两个半集之间零标量共享，严格逐位隔离。
@@ -93,7 +93,7 @@ triton-cryoem-relion \
 triton-cryoem-relion \
   --in_parts Select/job001/particles.star \
   --o External/job010_blind/ \
-  --mode blind --sym C1 --micelle auto --mass_kda 200 \
+  --mode blind --sym C1 --micelle off --mass_kda 200 \
   --defocus_polish 1 --oversample 1.5 --devices auto
 ```
 
@@ -133,7 +133,7 @@ export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion
    - `mode` = `refine`（或 `blind`、`global`、`class2d`、`abinitio`、`reconstruct`）
    - `sym` = `C1`（或 `D2`、`O` 等）
    - `devices` = `auto`
-   - `micelle` = `auto`
+   - `micelle` = `off`（去污剂溶解膜蛋白请显式设为 `on`）
    - `solvent_mask` = `auto`
    - `defocus_polish` = `1`
 4. 在 **Running** 栏设置线程数（`--j`），点击 **Run!** 即可运行；随时可在 GUI 中止（触发 `RELION_JOB_ABORT_NOW`）。

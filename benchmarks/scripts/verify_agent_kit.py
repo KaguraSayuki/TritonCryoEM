@@ -161,7 +161,7 @@ def test_live_api_and_cli() -> None:
                     "mode": "refine",
                     "in_parts": str(clean_star),
                     "out_dir": str(tmp_p / "out_ref"),
-                    "micelle": "auto",
+                    "micelle": "off",
                     "dry_run": True,
                 }
             ),

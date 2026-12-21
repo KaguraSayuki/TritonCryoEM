@@ -15,7 +15,6 @@ import torch
 from .._refinement_common import fp64_device
 
 from ..distributed import DevicePool
-from ..micelle import diagnose_micelle_spectrum
 from ..postprocess import (
     apply_mask_and_wiener,
     build_half_solvent_mask,
@@ -40,31 +39,6 @@ from .refine_ops import (
     unfiltered_real_map,
 )
 from .star_io import atomic_text, load_user_mask, write_mrc, write_output_nodes, write_star
-
-
-def _diagnose_half_micelle(batches, max_samples: int = 512) -> dict:
-    """Estimate blind 2D radial micelle power strictly inside one half-set."""
-    collected = []
-    fov = None
-    target_d = None
-    total = 0
-    for batch in batches():
-        Y = batch["Y"]
-        d, a = int(batch["D"]), float(batch["a"])
-        if target_d is None:
-            target_d = d
-            fov = d * a
-        if d != target_d:
-            continue
-        take = min(len(Y), max_samples - total)
-        if take > 0:
-            collected.append(Y[:take])
-            total += take
-        if total >= max_samples:
-            break
-    if not collected or fov is None:
-        return {"micelle_detected": False, "reason": "no_matching_spectra"}
-    return diagnose_micelle_spectrum(torch.cat(collected, dim=0), fov)
 
 
 def _json_safe(obj):
@@ -176,7 +150,6 @@ def _run_reconstruct_or_refine_core(
         return apply_mask_and_wiener(ref_c64, mask_p, wiener_p)
 
     halves: list[np.ndarray] = []
-    micelle_diags: list[dict | None] = [None, None]
     micelle_active_halves: list[bool] = [False, False]
     wiener_history: list[dict] = []
 
@@ -320,14 +293,7 @@ def _run_reconstruct_or_refine_core(
         def resolve_micelle_for_half(half_id: int) -> None:
             if active_mode != "refine":
                 return
-            if args.micelle == "on":
-                micelle_active_halves[half_id - 1] = True
-            elif args.micelle == "auto":
-                diag = _diagnose_half_micelle(
-                    lambda: particles.batches(half_id, args.batch_size, device, bool(args.invert_contrast), abort)
-                )
-                micelle_diags[half_id - 1] = diag
-                micelle_active_halves[half_id - 1] = bool(diag.get("micelle_detected", False))
+            micelle_active_halves[half_id - 1] = args.micelle == "on"
 
         if active_mode == "refine" and use_wiener:
             # Gold-Standard synchronized stages: halves share ONLY the 1D radial FSC_true(r) Wiener curve.
@@ -480,7 +446,6 @@ def _run_reconstruct_or_refine_core(
                 "micelle_mode": args.micelle,
                 "micelle_band_A": list(micelle_band_cfg),
                 "micelle_active_halves": micelle_active_halves,
-                "micelle_diag_halves": micelle_diags if args.micelle == "auto" else None,
                 "defocus_polish": bool(args.defocus_polish),
                 "defocus_method": args.defocus_method,
                 "cone_rescore": bool(args.cone_rescore),

@@ -125,9 +125,9 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--micelle",
-        choices=("off", "on", "auto"),
+        choices=("off", "on"),
         default="off",
-        help="Rank-5 Friedel-real annular micelle deflation Pi_n (off/on/auto)",
+        help="Rank-5 Friedel-real annular micelle deflation Pi_n (off/on; enable explicitly for detergent-solubilized samples)",
     )
     parser.add_argument("--micelle_band", default="16,50", help="Micelle deflation band in Angstroms (low,high)")
     parser.add_argument(

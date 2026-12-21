@@ -23,10 +23,13 @@ def diagnose_micelle_spectrum(
     obs: torch.Tensor,
     fov: float,
     *,
-    threshold: float = 2.5,
     max_samples: int = 4096,
 ) -> dict:
-    """Blind 2D radial power diagnostic for 16-50 A micelle form-factor peak and ~4.5 A alkyl ring.
+    """Compute read-only 2D radial power ratios at 35 A, 8 A, and 4.5 A.
+
+    Detergent micelle presence is known experimental sample-buffer metadata and
+    should be enabled explicitly via ``--micelle on`` rather than inferred by a
+    fixed spectral threshold.
 
     Parameters
     ----------
@@ -34,8 +37,6 @@ def diagnose_micelle_spectrum(
         Complex rFFT particle spectra of shape ``[N, D, D // 2 + 1]``.
     fov:
         Physical field of view ``D * pixel_size`` in Angstroms.
-    threshold:
-        Minimum ``P(35 A) / P(8 A)`` shell-power ratio to flag a micelle halo.
     max_samples:
         Maximum uniformly subsampled particles used for the radial power estimate.
     """
@@ -78,15 +79,12 @@ def diagnose_micelle_spectrum(
     r4p5 = int(np.clip(round(float(fov) / 4.5), lo_shell, hi_shell))
     p35_over_8 = float(prof[r35] / max(float(prof[r8]), 1e-30))
     p4p5_over_8 = float(prof[r4p5] / max(float(prof[r8]), 1e-30))
-    resolvable = r35 < r8
     return {
         "r_35A": r35,
         "r_8A": r8,
         "r_4p5A": r4p5,
         "power_35A_over_8A": round(p35_over_8, 3),
         "power_4p5A_over_8A": round(p4p5_over_8, 3),
-        "threshold": float(threshold),
-        "micelle_detected": bool(resolvable and p35_over_8 >= float(threshold)),
     }
 
 

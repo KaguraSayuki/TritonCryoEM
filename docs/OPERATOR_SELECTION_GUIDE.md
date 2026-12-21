@@ -17,7 +17,7 @@ This guide helps structural biologists and cryo-EM developers choose the right `
 |---|---|---|---|---|---|
 | **Large / Medium Soluble & Symmetric Complexes**<br>*(> 250 kDa – Multi-MDa: 80S Ribosome, Apoferritin, GroEL)* | `triton-cryoem-relion --mode blind` (or `--mode class2d` → `--mode abinitio`)<br>or `run_ab_initio_reconstruction` (`64³ → 128³` Fourier SGD, `super_fibonacci_so3`) + `detect_symmetry_from_c1` | `triton-cryoem-relion --mode global` (`PolarRingScorer`), `triton_estep_pose_search_v2` (shared `M ≤ 256–512`), or `search_pose_bank(..., method="auto")` (`cached_v2` / `wmma_v2`) with `build_uniform_so3_grid(..., symmetry=...)` | `refinement_v2`: `triton_estep_local_cone_rescorable(paired_shifts=True)` (`0.32°` BCC) + `select_posterior_topk` + `triton_refine_defocus_1d(method="paired")` (`--defocus_polish 1`) | `InVRAMAccumulator` (`FP64`) + `local_mstep` / `accumulate_whitened_soft_mstep_batch` / `triton_mstep_backproject_v2` + `1.5×` oversampling (`unfiltered_real_map`) + `postprocess_half_maps` (`--postprocess`) or `symmetrize_halfspace_cubic_exact` (`O`/`T_cubic`) | **Particle-sharded Batch-EM**: `distributed_estep_local_cone` + `distributed_gold_standard_mstep(compact_active_sphere=True)` once per pass |
 | **Small `C1` Soluble Proteins**<br>*(< 100 kDa: 35–80 kDa Kinases, Monomers)* | `triton-cryoem-relion --mode class2d` (`PolarClass2DNormal`) + `run_ab_initio_reconstruction` (`coarse_search_method="polar_fft"`, dense $S^2$ frames) | `triton-cryoem-relion --mode global` or `PolarRingScorer` + `score_online_lse` (`V = 4,096–16,384`, `A = 256`, `FP16` WMMA; pair with `PolarTranslationFTK` via `.score()` if shifts are wide) | Once inside `< 3°` basin: switch to `triton_estep_local_cone_rescorable(paired_shifts=True)` (`0.32°`) + `triton_refine_defocus_1d(method="paired")` | Feed `score_online_lse` `Top-16` weights into `global_mstep` (`_mstep.py`) / `triton_mstep_backproject_v2` + `wiener_reconstruct_3d` (or `reconstruct_whitened_wiener`) + `postprocess_half_maps` | **Pose-sharded Online-LSE**: `distributed_pose_sharded_score_fn` wrapping `PolarRingScorer.score_online_lse` (`O(G·N·B)` KB) + centralized M-step |
-| **Membrane Proteins in Micelles / Nanodiscs**<br>*(~100–180 kDa: GPCRs, Channels, Transporters)* | `triton-cryoem-relion --mode blind --micelle auto` or `run_ab_initio_reconstruction` with radially whitened spectra (`diagnose_micelle_spectrum`) | **E-step only**: `triton_cryoem.micelle.AnnularMicelleDeflator` (`16–50 Å`, GPU/CPU) + radial whitening (`~4.5 Å`) (`--micelle on`), then `PolarRingScorer` or `triton_estep_pose_search_v2` | **E-step only**: `AnnularMicelleDeflator.deflate_scores(...)` + per-half `build_half_solvent_mask` & `compute_gold_standard_wiener_filter` (`--solvent_mask auto`) + `triton_estep_local_cone_rescorable` + `triton_refine_defocus_1d(method="paired")` | **M-step on unmodified spectra**: `triton_mstep_backproject_v2` / `accumulate_whitened_soft_mstep_batch` on raw `y` + `postprocess_half_maps` (Chen 2013) | **Particle-sharded Batch-EM**: `distributed_gold_standard_mstep(compact_active_sphere=True)` on unmodified raw spectra |
+| **Membrane Proteins in Micelles / Nanodiscs**<br>*(~100–180 kDa: GPCRs, Channels, Transporters)* | `triton-cryoem-relion --mode blind --micelle on` or `run_ab_initio_reconstruction` with radially whitened spectra | **E-step only**: `triton_cryoem.micelle.AnnularMicelleDeflator` (`16–50 Å`, GPU/CPU) + radial whitening (`~4.5 Å`) (`--micelle on`), then `PolarRingScorer` or `triton_estep_pose_search_v2` | **E-step only**: `AnnularMicelleDeflator.deflate_scores(...)` + per-half `build_half_solvent_mask` & `compute_gold_standard_wiener_filter` (`--solvent_mask auto`) + `triton_estep_local_cone_rescorable` + `triton_refine_defocus_1d(method="paired")` | **M-step on unmodified spectra**: `triton_mstep_backproject_v2` / `accumulate_whitened_soft_mstep_batch` on raw `y` + `postprocess_half_maps` (Chen 2013) | **Particle-sharded Batch-EM**: `distributed_gold_standard_mstep(compact_active_sphere=True)` on unmodified raw spectra |
 | **Viral Capsids & High-Defocus Wide Boxes**<br>*(D = 512³ – 1024³)* | `run_ab_initio_reconstruction` (`stage_box_sizes=(64, 128)`, `symmetry="I"` / `"O"`) | `triton_estep_pose_search_v2` (`0` 4D buffer) + `fold_poses_to_asymmetric_unit` / `filter_so3_fundamental_domain` (`12×/24×/60×` fewer views) | `triton_estep_local_cone` + `deduplicate_local_cone_under_symmetry` + `triton_refine_defocus_1d` | `triton_mstep_backproject_v2` (`7.54 GiB` at `1024³`) + `1.5×` oversampling (`unfiltered_real_map`) + `symmetrize_volume_fourier` / `symmetrize_halfspace_cubic_exact` | **Particle-sharded with `ActiveFourierSphere`**: `distributed_gold_standard_mstep(compact_active_sphere=True)` (or `DevicePool` across GPUs for `1024³`) |
 
 ---
@@ -212,12 +212,12 @@ vol_real = wiener_reconstruct_3d(G_num, G_den, regularization=1.0)
 Disordered detergent micelles scatter several-fold more strongly than transmembrane helices across **`16–50 Å`** (`~0.02–0.0625 Å⁻¹`), and aliphatic lipid tails create a pronounced noise ring around **`~4.5 Å`**. Naive least-squares alignment aligns particles to the smooth, slightly off-center micelle blob rather than the asymmetric protein core.
 
 ### Step-by-Step Operator Pairing (E-Step Deflation vs. Raw M-Step)
-1. **Production GPU/CPU Annular Micelle Deflation & Spectral Diagnosis (`triton_cryoem.micelle`, `triton-cryoem-relion --micelle auto|on`):**
-   - Call `diagnose_micelle_spectrum(obs, fov)` to detect elevated `16–50 Å` micelle halo power (`P(35 Å) / P(8 Å) >= 2.5`) and the `~4.5 Å` alkyl/lipid ring blindly.
+1. **Production GPU/CPU Annular Micelle Deflation & Spectral Diagnostics (`triton_cryoem.micelle`, `triton-cryoem-relion --micelle on`):**
+   - Enable `--micelle on` explicitly when experimental sample-buffer metadata specifies a detergent micelle or nanodisc; optionally call `diagnose_micelle_spectrum(obs, fov)` to inspect the read-only `P(35 Å) / P(8 Å)` and `~4.5 Å` radial spectral power ratios.
    - Instantiate `AnnularMicelleDeflator(V_ref, kx, ky, w_k, d0=D0, fov=D0 * apix, band_A=(16.0, 50.0))` (promoted to core `triton_cryoem.micelle` in `v0.2.3`; CPU FP64 reference remains in `triton_cryoem.math_tools.build_annular_nuisance_projector`). It constructs Friedel-real Rank-5 orthonormal shell bases (`{1, u²-v², 2uv}` even + `{i u, i v}` odd) without SVD and subtracts exact nuisance energy on `16–50 Å` shells while keeping `< 16 Å` transmembrane helix & side-chain signals untouched.
 2. **Apply During E-Step Orientation Scoring + Per-Half Gold-Standard Masking Only:**
    - Pass base cone residuals into `deflator.deflate_scores(d_scores, y_compact, r_base, s_base, ctf, q_cone, shift_off)` (with `concurrent=True` inside multi-stream `DevicePool` workers to avoid per-stream BLAS workspaces), paired with per-half radial noise whitening `1.0 / nu_h(r)`.
-   - Between passes, isolate each half's reference with `triton_cryoem.postprocess.build_half_solvent_mask`, `compute_gold_standard_wiener_filter`, and `apply_mask_and_wiener` (or CLI `--micelle auto --solvent_mask auto --postprocess`).
+   - Between passes, isolate each half's reference with `triton_cryoem.postprocess.build_half_solvent_mask`, `compute_gold_standard_wiener_filter`, and `apply_mask_and_wiener` (or CLI `--micelle on --solvent_mask auto --postprocess`).
 3. **Reconstruct Final 3D Map on Unmodified Particle Spectra:**
    - Run M-step (`accumulate_whitened_soft_mstep_batch` / `triton_mstep_backproject_v2` + `wiener_reconstruct_3d`) using the **raw unmodified particle spectra `y_raw`** and the E-step-aligned poses/weights, then finish with Chen (2013) `postprocess_half_maps`. Never backproject micelle-deflated spectra, or low-to-medium frequency transmembrane helix density will be attenuated.
    - Measured result on `EMPIAR-10786` (`NK1R–miniGs/q70`, 24,000 particles): **`3.712 Å`** (`CC = 0.947` vs. `EMD-24572`, `+28.6%` 3D SSNR under perturbed-pose alignment).
@@ -232,8 +232,8 @@ from triton_cryoem import (
     wiener_reconstruct_3d,
 )
 
-# --- Step 1 & 2 (E-step only): Blind diagnosis + Friedel-real Rank-5 micelle deflation ---
-diag = diagnose_micelle_spectrum(particles_raw_gpu, fov=D0 * apix)
+# --- Step 1 & 2 (E-step only): Optional spectral diagnostic + Friedel-real Rank-5 micelle deflation ---
+diag = diagnose_micelle_spectrum(particles_raw_gpu, fov=D0 * apix)  # read-only P(35A)/P(8A) summary
 deflator = AnnularMicelleDeflator(
     V_ref, kx, ky, w_k, d0=D0, fov=D0 * apix, band_A=(16.0, 50.0)
 )
@@ -241,10 +241,10 @@ d_scores, _ = triton_estep_local_cone_rescorable(
     V_ref, y_compact, r_base, s_base, ctf_params_gpu,
     q_cone, shift_off, kx, ky, w_k, d0=D0, paired_shifts=True,
 )
-if diag["micelle_detected"]:
-    d_scores = deflator.deflate_scores(
-        d_scores, y_compact, r_base, s_base, ctf_params_gpu, q_cone, shift_off
-    )
+# Enable explicitly when experimental sample buffer contains detergent micelles or nanodiscs:
+d_scores = deflator.deflate_scores(
+    d_scores, y_compact, r_base, s_base, ctf_params_gpu, q_cone, shift_off
+)
 # Select R_best, S_best (or Top-K soft posterior weights) from d_scores.
 
 # --- Step 3 (M-step): Reconstruct strictly from UNMODIFIED raw particle spectra! ---

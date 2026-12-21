@@ -467,10 +467,7 @@ def run_global_job(args, unknown, device, output, abort, devices=None):
                     num, den = symmetrize_halfspace_cubic_exact(num, den, group_f64, average=True)
                 seed_vols.append(refinement_reference(num, den))
 
-        mic_active = [
-            args.micelle == "on" or (args.micelle == "auto" and bool(d_info["micelle_detected"]))
-            for d_info in mic_diags
-        ]
+        mic_active = [args.micelle == "on" for _ in mic_diags]
         rounds_spec = _build_global_schedule(args, work_box, work_pixel)
         use_mask = bool(args.solvent_mask == "auto" or args.in_mask)
         use_wiener = bool(args.wiener_filter) if args.wiener_filter is not None else use_mask

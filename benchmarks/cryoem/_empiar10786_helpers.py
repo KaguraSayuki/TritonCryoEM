@@ -35,9 +35,9 @@ def parse_args():
     p.add_argument("--stage0-auto-freeze", nargs="?", const=2, type=int, choices=(1, 2), default=None)
     p.add_argument(
         "--micelle",
-        choices=("off", "on", "auto"),
+        choices=("off", "on"),
         default="off",
-        help="16-50 A Rank-5 annular micelle deflation Pi_n (off/on/auto)",
+        help="16-50 A Rank-5 annular micelle deflation Pi_n (off/on; enable explicitly for detergent-solubilized samples)",
     )
     return p.parse_args()
 

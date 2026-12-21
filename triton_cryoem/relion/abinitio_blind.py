@@ -244,10 +244,7 @@ def run_blind_job(args, unknown, device, output, abort, devices=None):
 
         # Phase 2: Independent half-set Polar-Ring global search.
         t2 = time.perf_counter()
-        mic_active = [
-            args.micelle == "on" or (args.micelle == "auto" and bool(d_info["micelle_detected"]))
-            for d_info in mic_diags
-        ]
+        mic_active = [args.micelle == "on" for _ in mic_diags]
         rounds_spec = _build_global_schedule(args, work_box, work_pixel)
         _, rot_halves, shift_halves, round_logs = run_global_half_rounds(
             obs_halves,

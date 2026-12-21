@@ -111,11 +111,12 @@ def test_blind_io_roundtrip_and_whitelist(tmp_path, monkeypatch):
 
 
 def test_diagnose_micelle_spectrum():
-    # White noise should not trigger micelle detection; strong 35 A ring should trigger it.
+    # Diagnostic radial power ratio should distinguish a boosted 35 A ring from flat white noise.
     rng = torch.Generator().manual_seed(7)
     white = torch.complex(torch.randn(16, 128, 65, generator=rng), torch.randn(16, 128, 65, generator=rng))
     d_white = diagnose_micelle_spectrum(white, fov=267.2)
-    assert not d_white["micelle_detected"]
+    assert "micelle_detected" not in d_white
+    assert d_white["power_35A_over_8A"] < 2.0
 
     ky = torch.fft.fftfreq(128) * 128
     yy, xx = torch.meshgrid(ky, torch.arange(65, dtype=ky.dtype), indexing="ij")
@@ -123,8 +124,8 @@ def test_diagnose_micelle_spectrum():
     boost = 1.0 + 4.0 * torch.exp(-0.5 * ((rad - 267.2 / 35.0) / 2.0) ** 2)
     mic = white * boost[None, :, :]
     d_mic = diagnose_micelle_spectrum(mic, fov=267.2)
-    assert d_mic["micelle_detected"]
-    assert d_mic["power_35A_over_8A"] > 2.5
+    assert "micelle_detected" not in d_mic
+    assert d_mic["power_35A_over_8A"] > d_white["power_35A_over_8A"] * 5.0
 
 
 def test_per_half_solvent_mask_and_gold_standard_wiener():
