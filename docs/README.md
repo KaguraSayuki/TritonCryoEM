@@ -28,6 +28,9 @@
 - **Distributed & Heterogeneous Systems Architecture**
   - [`ASYNC_HETEROGENEOUS_ARCHITECTURE.md`](ASYNC_HETEROGENEOUS_ARCHITECTURE.md) — Decoupled two-axis systems blueprint for mixed-vendor campus/lab GPU pools: centralized `Ab-Initio` M-step with local SSD particle pre-staging vs. active-sphere `FP32` error-feedback periodic-`k` `Refine3D` reduction (English).
   - [`ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md`](ASYNC_HETEROGENEOUS_ARCHITECTURE_ZH.md) — 解耦式实验室异构 GPU 池双轴系统架构规范（中文版）。
+- **Release Governance & Automated Interface · 发布审计与自动化接口**
+  - [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) — Mandatory version-sync audit checklist (`benchmarks/scripts/audit_release_versions.py`) and cold-start / multi-round steady-state benchmarking policy.
+  - [`../AGENTS.md`](../AGENTS.md) & [`../agent_kit/tools_schema.json`](../agent_kit/tools_schema.json) — Minimal-token rules, JSON-schema tool contracts (`triton-cryoem-agent`), and modular `skills/` for automated cryo-EM orchestration and exact-adjoint differentiable modeling (`triton_cryoem/autograd.py`).
 - **Hardware Roofline & Kernel Architecture Reports**
   - [`BENCHMARK_REPORT.md`](BENCHMARK_REPORT.md) — Cross-vendor Roofline measurements, `.amdgcn` ISA register/spill telemetry, and `v0.1.2` operator analysis (English).
   - [`BENCHMARK_REPORT_ZH.md`](BENCHMARK_REPORT_ZH.md) — 跨显卡 Roofline、ISA 寄存器计数与核心算子中文详报。

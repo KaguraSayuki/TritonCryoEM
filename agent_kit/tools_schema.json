@@ -1,0 +1,247 @@
+{
+  "schema_version": "1.0.0",
+  "package": "triton-cryoem",
+  "package_version": "0.2.3",
+  "cli_entrypoint": "triton-cryoem-agent",
+  "invocation_pattern": "triton-cryoem-agent <cli_subcommand> --args-json '<json_object>'",
+  "python_module": "triton_cryoem.agent_api",
+  "global_rules": [
+    "Never re-implement 3D Fourier slicing, 2D->3D backprojection, astigmatic CTF, Friedel-real micelle deflation, cubic symmetry folding, or Chen (2013) FSC in raw PyTorch/NumPy.",
+    "Never dump binary .mrc/.mrcs stacks, verbose .log files, or bulk data_particles .star tables into context; use inspect_dataset/audit_star_integrity for dataset audits, or triton_cryoem.relion.star_io.read_star() for small config/optics lookups.",
+    "Always pass TQDM_DISABLE=1 and run dry_run=true before launching full GPU compute."
+  ],
+  "tools": [
+    {
+      "name": "probe_hardware",
+      "cli_subcommand": "probe",
+      "description": "Detect AMD ROCm, NVIDIA CUDA, Intel XPU, Apple Metal/MPS, or CPU backend, VRAM, installed packages, and safe batch_size.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_verified_primitives",
+      "cli_subcommand": "primitives",
+      "description": "Return the canonical catalog of verified TritonCryoEM GPU/autograd operators, coordinate conventions, and invariants to avoid reinventing kernels.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inspect_dataset",
+      "cli_subcommand": "inspect",
+      "description": "Safely inspect a RELION .star dataset (metadata, box/pixel size, poses, half-sets) and run a bounded-memory blind 2D micelle spectrum diagnostic.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "star_path": {
+            "type": "string",
+            "description": "Path to input RELION .star particle table."
+          },
+          "max_micelle_samples": {
+            "type": "integer",
+            "default": 512,
+            "minimum": 16,
+            "maximum": 4096,
+            "description": "Maximum subsampled particles read for blind micelle spectrum diagnosis."
+          },
+          "run_micelle_check": {
+            "type": "boolean",
+            "default": true,
+            "description": "Whether to compute P(35 A)/P(8 A) micelle halo diagnostic when stacks and torch/mrcfile are available."
+          },
+          "micelle_threshold": {
+            "type": "number",
+            "default": 2.5,
+            "description": "P(35 A)/P(8 A) ratio threshold to flag a detergent micelle halo."
+          },
+          "invert_contrast": {
+            "type": "boolean",
+            "default": true,
+            "description": "Invert particle contrast before FFT (standard cryo-EM convention)."
+          }
+        },
+        "required": ["star_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "audit_star_integrity",
+      "cli_subcommand": "audit",
+      "description": "Audit a RELION .star file for gold-standard half-set leakage (_rlnRandomSubset duplicates), invalid CTF parameters, and shift outliers.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "star_path": {
+            "type": "string",
+            "description": "Path to input RELION .star file."
+          }
+        },
+        "required": ["star_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "evaluate_halfmaps",
+      "cli_subcommand": "evaluate",
+      "description": "Evaluate two independent half-maps (.mrc) with Chen (2013) phase-randomized masked FSC_true, Guinier B-factor, and cross-half point-group symmetry screening.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "half1_path": {
+            "type": "string",
+            "description": "Path to unfiltered half-map 1 (.mrc)."
+          },
+          "half2_path": {
+            "type": "string",
+            "description": "Path to unfiltered half-map 2 (.mrc)."
+          },
+          "pixel_size_A": {
+            "type": ["number", "null"],
+            "default": null,
+            "description": "Pixel size in Angstroms (optional; inferred from MRC header if omitted)."
+          },
+          "mask_path": {
+            "type": ["string", "null"],
+            "default": null,
+            "description": "Optional user soft solvent mask (.mrc)."
+          },
+          "auto_mask": {
+            "type": "boolean",
+            "default": true,
+            "description": "Build an automatic soft solvent mask when mask_path is omitted."
+          },
+          "detect_symmetry": {
+            "type": "boolean",
+            "default": true,
+            "description": "Run cross-half point-group symmetry screening from C1 half-maps."
+          },
+          "randomize_repeats": {
+            "type": "integer",
+            "default": 16,
+            "minimum": 1,
+            "description": "Phase-randomization replicate count for Chen (2013) FSC_true."
+          },
+          "seed": {
+            "type": "integer",
+            "default": 0
+          },
+          "output_sharpened_mrc": {
+            "type": ["string", "null"],
+            "default": null,
+            "description": "Optional path to write the post-processed sharpened map (.mrc)."
+          },
+          "include_fsc_curve": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include full per-shell FSC arrays (keep false to minimize agent token usage)."
+          }
+        },
+        "required": ["half1_path", "half2_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "run_stage",
+      "cli_subcommand": "run",
+      "description": "Dry-run or execute a verified triton-cryoem-relion stage (class2d, abinitio, global, reconstruct, refine, blind) with TQDM_DISABLE=1 and file-only logging.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": ["class2d", "abinitio", "global", "reconstruct", "refine", "blind"]
+          },
+          "in_parts": {
+            "type": "string",
+            "description": "Input RELION .star particle table."
+          },
+          "out_dir": {
+            "type": "string",
+            "description": "Output directory for stage artifacts and agent_stage.log."
+          },
+          "in_3dref": {
+            "type": ["string", "null"],
+            "default": null
+          },
+          "in_mask": {
+            "type": ["string", "null"],
+            "default": null
+          },
+          "sym": {
+            "type": "string",
+            "default": "C1"
+          },
+          "device": {
+            "type": "string",
+            "default": "auto"
+          },
+          "devices": {
+            "type": ["string", "null"],
+            "default": null,
+            "description": "Optional multi-GPU list (e.g. 'cuda:0,cuda:1' or 'auto')."
+          },
+          "batch_size": {
+            "type": "integer",
+            "default": 64,
+            "minimum": 1
+          },
+          "iterations": {
+            "type": ["integer", "null"],
+            "default": null
+          },
+          "micelle": {
+            "type": "string",
+            "enum": ["off", "on", "auto"],
+            "default": "auto"
+          },
+          "solvent_mask": {
+            "type": "string",
+            "enum": ["off", "auto"],
+            "default": "auto"
+          },
+          "defocus_polish": {
+            "type": "boolean",
+            "default": false
+          },
+          "detect_sym": {
+            "type": "boolean",
+            "default": false
+          },
+          "oversample": {
+            "type": "number",
+            "default": 1.0
+          },
+          "mass_kda": {
+            "type": ["number", "null"],
+            "default": null
+          },
+          "skip_stage0": {
+            "type": "boolean",
+            "default": false
+          },
+          "extra_args": {
+            "type": ["array", "null"],
+            "items": {"type": "string"},
+            "default": null
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true,
+            "description": "Defaults to true. Inspect validated argv before setting false to execute."
+          },
+          "timeout_s": {
+            "type": ["number", "null"],
+            "default": null
+          }
+        },
+        "required": ["mode", "in_parts", "out_dir"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

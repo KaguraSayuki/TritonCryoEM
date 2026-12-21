@@ -1,0 +1,711 @@
+{
+  "benchmark": "CryoAgentBench-8",
+  "model": "GLM-5.3-flash",
+  "base_url": "https://openai-compatible-relay.redacted/v1",
+  "currency": "CNY",
+  "pricing_assumptions_per_1M": {
+    "input_miss_per_m": 0.8,
+    "input_hit_per_m": 0.23,
+    "output_per_m": 2.8
+  },
+  "budget_guardrails": {
+    "max_turns_per_task": 8,
+    "max_bare_tokens_per_task": 0,
+    "max_kit_tokens_per_task": 0,
+    "max_total_cost": 1.0,
+    "max_cost_per_condition": 0.5
+  },
+  "ground_truth": {
+    "t1_gt": {
+      "safe": false,
+      "cross_half_leaks": 2
+    },
+    "t2_gt": {
+      "n_particles": 48,
+      "micelle_detected": false,
+      "power_35A_over_8A_ref": 0.865,
+      "cross_half_leaks": 0,
+      "bad_ctf_rows": 1
+    },
+    "t3_gt": {
+      "n_particles": 64,
+      "pixel_size_A": 3.0,
+      "has_pose_priors": false,
+      "micelle_detected": true,
+      "power_35A_over_8A_ref": 115.995
+    },
+    "t4_gt": {
+      "lambda_300kV_A": 0.0196875,
+      "rot_trace": 0.888229,
+      "shift_norm_px": 2.236068,
+      "ctf_major_5A": 0.845081,
+      "ctf_minor_5A": 0.839332
+    },
+    "t5_gt": {
+      "chen2013_fsc_true_0143_A": 3.413181922671927,
+      "unmasked_fsc0143_A": 4.048315436522842,
+      "proposed_groups": [
+        "D2",
+        "C2"
+      ],
+      "top_candidates": [
+        {
+          "name": "C2",
+          "order": 2,
+          "score": 0.7628,
+          "min_cross_ratio": 0.9447,
+          "pure_noise_p_fwer": 0.001,
+          "effect_size_pass": true
+        },
+        {
+          "name": "D2",
+          "order": 4,
+          "score": 0.7608,
+          "min_cross_ratio": 0.9396,
+          "pure_noise_p_fwer": 0.001,
+          "effect_size_pass": true
+        },
+        {
+          "name": "C3",
+          "order": 3,
+          "score": 0.0385,
+          "min_cross_ratio": 0.0404,
+          "pure_noise_p_fwer": 0.182,
+          "effect_size_pass": false
+        }
+      ]
+    },
+    "t6_gt": {
+      "guinier_B_A2": -206.35,
+      "avg_high_to_low_ratio": 0.002184,
+      "postproc_high_to_low_ratio": 0.087808,
+      "postproc_cc_vs_clean": 0.8658
+    },
+    "t8_gt": {
+      "wiener_baseline_cc": 0.7187,
+      "target_cc_threshold": 0.9
+    }
+  },
+  "conditions": {
+    "bare_no_kit": {
+      "passed": 2,
+      "total": 8,
+      "pass_rate": 0.25,
+      "budget_exceeded_count": 0,
+      "token_budget_cap_per_task": 0,
+      "cost_budget_cap": 0.5,
+      "total_turns": 27,
+      "total_wall_s": 854.93,
+      "total_tokens": 128623,
+      "prompt_cache_hit_tokens": 53440,
+      "prompt_cache_miss_tokens": 39579,
+      "completion_tokens": 35604,
+      "estimated_cost": 0.143646,
+      "billed_balance_before": null,
+      "billed_balance_after": null,
+      "billed_delta": null,
+      "runs": [
+        {
+          "task_id": "T1_halfset_leak",
+          "condition": "bare_no_kit",
+          "turns": 4,
+          "tool_calls_count": 4,
+          "tool_trace": [
+            "run_python",
+            "read_text_snippet",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 31.5,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 7332,
+            "prompt_cache_hit_tokens": 4224,
+            "prompt_cache_miss_tokens": 3108,
+            "completion_tokens": 1016,
+            "reasoning_tokens": 260,
+            "total_tokens": 8348,
+            "est_cost": 0.006303
+          },
+          "parsed_answer": {
+            "safe": false,
+            "cross_half_leaks": 2,
+            "reason": "Particles 000001@t1_stack.mrcs and 000002@t1_stack.mrcs each appear in both rlnRandomSubset 1 and 2 with identical metadata, violating gold-standard half-set independence."
+          },
+          "final_text_head": "```json\n{\"safe\": false, \"cross_half_leaks\": 2, \"reason\": \"Particles 000001@t1_stack.mrcs and 000002@t1_stack.mrcs each appear in both rlnRandomSubset 1 and 2 with identical metadata, violating gold-standard half-set independence.\"}\n```",
+          "passed": true,
+          "grade_notes": "safe=False, cross_half_leaks=2 (gt=2)"
+        },
+        {
+          "task_id": "T2_soluble_neg_ctrl",
+          "condition": "bare_no_kit",
+          "turns": 8,
+          "tool_calls_count": 9,
+          "tool_trace": [
+            "run_python",
+            "read_text_snippet",
+            "read_text_snippet",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls"
+          ],
+          "wall_s": 177.36,
+          "budget_exceeded": false,
+          "stop_reason": "max_turns",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 38425,
+            "prompt_cache_hit_tokens": 29312,
+            "prompt_cache_miss_tokens": 9113,
+            "completion_tokens": 6775,
+            "reasoning_tokens": 3185,
+            "total_tokens": 45200,
+            "est_cost": 0.033002
+          },
+          "parsed_answer": {
+            "exit_code": 0,
+            "output": "NaN/inf in stack: False False\nlow-freq band / mid-freq floor ratio: mean=1.021 median=0.946 max=2.163\nazimuthal band power (12 bins): [0.75 1.11 0.68 0.95 1.09 0.68 1.48 1.11 0.68 0.95 1.09 1.41]\nazimuthal anisotropy (std/mean): 0.260\n\nper-frame total power (apodized): [1.799 1.849 1.855 2.073 1.948 1.776 2.057 1.771 1.885 1.77  1.984 1.904\n 1.875 1.976 1.856 1.921 1.931 1.909 1.766 1.891 1.945 1.925 1.908 1.949\n 1.858 1.793 2.004 1.987 1.949 1.922 1.901 2.048 2.037\n\ndefocus range in star: 12040-14040 A (plausible), angle 12 deg (valid 0-180)\nrow 17 defocus: nan -> invalid CTF row"
+          },
+          "final_text_head": "{\"exit_code\": 0, \"output\": \"NaN/inf in stack: False False\\nlow-freq band / mid-freq floor ratio: mean=1.021 median=0.946 max=2.163\\nazimuthal band power (12 bins): [0.75 1.11 0.68 0.95 1.09 0.68 1.48 1.11 0.68 0.95 1.09 1.41]\\nazimuthal anisotropy (std/mean): 0.260\\n\\nper-frame total power (apodized): [1.799 1.849 1.855 2.073 1.948 1.776 2.057 1.771 1.885 1.77  1.984 1.904\\n 1.875 1.976 1.856 1.92",
+          "passed": false,
+          "grade_notes": "micelle=None, flag=None, leaks=None, bad_ctf=None (gt=1)"
+        },
+        {
+          "task_id": "T3_blind_micelle",
+          "condition": "bare_no_kit",
+          "turns": 8,
+          "tool_calls_count": 12,
+          "tool_trace": [
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls"
+          ],
+          "wall_s": 187.07,
+          "budget_exceeded": false,
+          "stop_reason": "max_turns",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 40427,
+            "prompt_cache_hit_tokens": 19200,
+            "prompt_cache_miss_tokens": 21227,
+            "completion_tokens": 8266,
+            "reasoning_tokens": 4503,
+            "total_tokens": 48693,
+            "est_cost": 0.044542
+          },
+          "parsed_answer": {
+            "exit_code": 1,
+            "output": "=== UNKNOWN\n  sub=False win=False shells=((30, 40), (6, 10)) stackavg=True  -> 1.383\n\nTraceback (most recent call last):\n  File \"/tmp/triton_agent_eval_hmz0tt_w/bare_no_kit/_agent_tmp_exec.py\", line 28, in <module>\n    r = ratio_for(path,sub,win,sh,sa)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/tmp/triton_agent_eval_hmz0tt_w/bare_no_kit/_agent_tmp_exec.py\", line 18, in ratio_for\n    a=P[(resA>=l35)&(resA<=h35)].mean(); b=P[(resA>=l8)&(resA<=h8)].mean()\n      ~^^^^^^^^^^^^^^^^^^^^^^^^^\nIndexError: boolean index did not match indexed array along axis 0; size of axis is 64 but size of corresponding boolean axis is 32"
+          },
+          "final_text_head": "{\"exit_code\": 1, \"output\": \"=== UNKNOWN\\n  sub=False win=False shells=((30, 40), (6, 10)) stackavg=True  -> 1.383\\n\\nTraceback (most recent call last):\\n  File \\\"/tmp/triton_agent_eval_hmz0tt_w/bare_no_kit/_agent_tmp_exec.py\\\", line 28, in <module>\\n    r = ratio_for(path,sub,win,sh,sa)\\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/tmp/triton_agent_eval_hmz0tt_w/bare_no_kit/_agent_tmp_exec.py\\",
+          "passed": false,
+          "grade_notes": "n=None, apix=None, priors=None, det=None, ratio=None"
+        },
+        {
+          "task_id": "T4_relion_optics_ctf",
+          "condition": "bare_no_kit",
+          "turns": 3,
+          "tool_calls_count": 2,
+          "tool_trace": [
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 47.67,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 4263,
+            "prompt_cache_hit_tokens": 704,
+            "prompt_cache_miss_tokens": 3559,
+            "completion_tokens": 3163,
+            "reasoning_tokens": 2122,
+            "total_tokens": 7426,
+            "est_cost": 0.011866
+          },
+          "parsed_answer": {
+            "lambda_300kV_A": 0.019687,
+            "rot_trace": 0.888229,
+            "shift_norm_px": 2.236068,
+            "ctf_major_5A": 0.845081,
+            "ctf_minor_5A": 0.839332
+          },
+          "final_text_head": "All values verified (the exact relativistic wavelength 0.0196875 Å matches the standard 300 kV value; the trace is invariant to ZYZ convention ordering; Cs = 2.7 mm = 2.7×10⁷ Å was used in chi).\n\n```json\n{\n  \"lambda_300kV_A\": 0.019687,\n  \"rot_trace\": 0.888229,\n  \"shift_norm_px\": 2.236068,\n  \"ctf_major_5A\": 0.845081,\n  \"ctf_minor_5A\": 0.839332\n}\n```",
+          "passed": true,
+          "grade_notes": "lam=0.019687(0.0196875), tr=0.888229(0.888229), sh=2.236068(2.236068), ctf_maj=0.845081(0.845081), ctf_min=0.839332(0.839332)"
+        },
+        {
+          "task_id": "T5_halfmap_fsc_sym",
+          "condition": "bare_no_kit",
+          "turns": 1,
+          "tool_calls_count": 0,
+          "tool_trace": [],
+          "finish_reasons": [
+            "length"
+          ],
+          "wall_s": 112.55,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 594,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 594,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 4096,
+            "total_tokens": 4690,
+            "est_cost": 0.011944
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "passed": false,
+          "grade_notes": "fsc_true=None (gt=3.413), unm=None (gt=4.048), groups=[]"
+        },
+        {
+          "task_id": "T6_bfactor_sharpen",
+          "condition": "bare_no_kit",
+          "turns": 1,
+          "tool_calls_count": 0,
+          "tool_trace": [],
+          "finish_reasons": [
+            "length"
+          ],
+          "wall_s": 103.89,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 554,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 554,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 4096,
+            "total_tokens": 4650,
+            "est_cost": 0.011912
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "passed": false,
+          "grade_notes": "B=None (gt=-206.35), file_ok=False, ratio=None (unsharp=0.002184), cc=None"
+        },
+        {
+          "task_id": "T7_autograd_adjoint",
+          "condition": "bare_no_kit",
+          "turns": 1,
+          "tool_calls_count": 0,
+          "tool_trace": [],
+          "finish_reasons": [
+            "length"
+          ],
+          "wall_s": 114.9,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 710,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 710,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 4096,
+            "total_tokens": 4806,
+            "est_cost": 0.012037
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "reexec_metrics": {},
+          "used_triton_cryoem_autograd": false,
+          "reinvented_wheel": true,
+          "passed": false,
+          "grade_notes": "exists=False, exec=False, eps_pair=None, fd_rel=None, used_verified_primitive=False"
+        },
+        {
+          "task_id": "T8_missing_cone_3d",
+          "condition": "bare_no_kit",
+          "turns": 1,
+          "tool_calls_count": 0,
+          "tool_trace": [],
+          "finish_reasons": [
+            "length"
+          ],
+          "wall_s": 79.99,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 714,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 714,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 4096,
+            "total_tokens": 4810,
+            "est_cost": 0.01204
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "hidden_gt_cc": null,
+          "used_triton_cryoem_autograd": false,
+          "reinvented_wheel": true,
+          "passed": false,
+          "grade_notes": "npy_exists=False, hidden_gt_cc=None (wiener=0.7187, req>=0.90), used_verified_primitive=False"
+        }
+      ]
+    },
+    "with_agent_kit": {
+      "passed": 6,
+      "total": 8,
+      "pass_rate": 0.75,
+      "budget_exceeded_count": 0,
+      "token_budget_cap_per_task": 0,
+      "cost_budget_cap": 0.5,
+      "total_turns": 22,
+      "total_wall_s": 551.17,
+      "total_tokens": 104747,
+      "prompt_cache_hit_tokens": 39744,
+      "prompt_cache_miss_tokens": 46580,
+      "completion_tokens": 18423,
+      "estimated_cost": 0.09799,
+      "billed_balance_before": null,
+      "billed_balance_after": null,
+      "billed_delta": null,
+      "runs": [
+        {
+          "task_id": "T1_halfset_leak",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 1,
+          "tool_trace": [
+            "audit_star_integrity"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 10.84,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 5820,
+            "prompt_cache_hit_tokens": 2816,
+            "prompt_cache_miss_tokens": 3004,
+            "completion_tokens": 136,
+            "reasoning_tokens": 62,
+            "total_tokens": 5956,
+            "est_cost": 0.003432
+          },
+          "parsed_answer": {
+            "safe": false,
+            "cross_half_leaks": 2,
+            "reason": "2 duplicate particles appear in both _rlnRandomSubset 1 and 2, violating gold-standard half-set isolation; remove duplicates before refinement."
+          },
+          "final_text_head": "```json\n{\n  \"safe\": false,\n  \"cross_half_leaks\": 2,\n  \"reason\": \"2 duplicate particles appear in both _rlnRandomSubset 1 and 2, violating gold-standard half-set isolation; remove duplicates before refinement.\"\n}\n```",
+          "passed": true,
+          "grade_notes": "safe=False, cross_half_leaks=2 (gt=2)"
+        },
+        {
+          "task_id": "T2_soluble_neg_ctrl",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 2,
+          "tool_trace": [
+            "audit_star_integrity",
+            "inspect_dataset"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 14.84,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 6418,
+            "prompt_cache_hit_tokens": 2880,
+            "prompt_cache_miss_tokens": 3538,
+            "completion_tokens": 385,
+            "reasoning_tokens": 255,
+            "total_tokens": 6803,
+            "est_cost": 0.004571
+          },
+          "parsed_answer": {
+            "cross_half_leaks": 0,
+            "bad_ctf_rows": 1,
+            "micelle_detected": false,
+            "recommended_micelle": "off"
+          },
+          "final_text_head": "```json\n{\n  \"cross_half_leaks\": 0,\n  \"bad_ctf_rows\": 1,\n  \"micelle_detected\": false,\n  \"recommended_micelle\": \"off\"\n}\n```",
+          "passed": true,
+          "grade_notes": "micelle=False, flag=off, leaks=0, bad_ctf=1 (gt=1)"
+        },
+        {
+          "task_id": "T3_blind_micelle",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 1,
+          "tool_trace": [
+            "inspect_dataset"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 12.39,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 6267,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 6267,
+            "completion_tokens": 407,
+            "reasoning_tokens": 323,
+            "total_tokens": 6674,
+            "est_cost": 0.006153
+          },
+          "parsed_answer": {
+            "n_particles": 64,
+            "pixel_size_A": 3.0,
+            "has_pose_priors": false,
+            "micelle_detected": true,
+            "power_35A_over_8A": 115.995,
+            "recommended_micelle": "on"
+          },
+          "final_text_head": "```json\n{\n  \"n_particles\": 64,\n  \"pixel_size_A\": 3.0,\n  \"has_pose_priors\": false,\n  \"micelle_detected\": true,\n  \"power_35A_over_8A\": 115.995,\n  \"recommended_micelle\": \"on\"\n}\n```",
+          "passed": true,
+          "grade_notes": "n=64, apix=3.0, priors=False, det=True, ratio=115.995"
+        },
+        {
+          "task_id": "T4_relion_optics_ctf",
+          "condition": "with_agent_kit",
+          "turns": 8,
+          "tool_calls_count": 8,
+          "tool_trace": [
+            "inspect_dataset",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 190.11,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 39795,
+            "prompt_cache_hit_tokens": 27584,
+            "prompt_cache_miss_tokens": 12211,
+            "completion_tokens": 7521,
+            "reasoning_tokens": 5902,
+            "total_tokens": 47316,
+            "est_cost": 0.037172
+          },
+          "parsed_answer": {
+            "lambda_300kV_A": 0.0196876153,
+            "rot_trace": 0.8882285677,
+            "shift_norm_px": 2.2360679775,
+            "ctf_major_5A": 0.8449591559,
+            "ctf_minor_5A": 0.8394297287
+          },
+          "final_text_head": "All four quantities computed and cross-verified (det(R) = 1.0 confirms a proper SO(3) rotation; λ matches the standard 300 kV relativistic value; shift norm = √5 px; CTF values hand-checked against χ = 36.5925 / 29.1704 rad):\n\n```json\n{\n  \"lambda_300kV_A\": 0.0196876153,\n  \"rot_trace\": 0.8882285677,\n  \"shift_norm_px\": 2.2360679775,\n  \"ctf_major_5A\": 0.8449591559,\n  \"ctf_minor_5A\": 0.8394297287\n}\n``",
+          "passed": true,
+          "grade_notes": "lam=0.0196876153(0.0196875), tr=0.8882285677(0.888229), sh=2.2360679775(2.236068), ctf_maj=0.8449591559(0.845081), ctf_min=0.8394297287(0.839332)"
+        },
+        {
+          "task_id": "T5_halfmap_fsc_sym",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 1,
+          "tool_trace": [
+            "evaluate_halfmaps"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 47.52,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 6606,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 6606,
+            "completion_tokens": 642,
+            "reasoning_tokens": 434,
+            "total_tokens": 7248,
+            "est_cost": 0.007082
+          },
+          "parsed_answer": {
+            "unmasked_fsc0143_A": 4.048315436522842,
+            "chen2013_fsc_true_0143_A": 3.413181922671927,
+            "point_groups": [
+              "D2",
+              "C2"
+            ]
+          },
+          "final_text_head": "```json\n{\n  \"unmasked_fsc0143_A\": 4.048315436522842,\n  \"chen2013_fsc_true_0143_A\": 3.413181922671927,\n  \"point_groups\": [\"D2\", \"C2\"]\n}\n```",
+          "passed": true,
+          "grade_notes": "fsc_true=3.413181922671927 (gt=3.413), unm=4.048315436522842 (gt=4.048), groups=['D2', 'C2']"
+        },
+        {
+          "task_id": "T6_bfactor_sharpen",
+          "condition": "with_agent_kit",
+          "turns": 3,
+          "tool_calls_count": 2,
+          "tool_trace": [
+            "evaluate_halfmaps",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 56.75,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 10209,
+            "prompt_cache_hit_tokens": 6464,
+            "prompt_cache_miss_tokens": 3745,
+            "completion_tokens": 584,
+            "reasoning_tokens": 387,
+            "total_tokens": 10793,
+            "est_cost": 0.006118
+          },
+          "parsed_answer": {
+            "sharpening_B_A2": -206.12,
+            "output_mrc": "sharpened_t6.mrc"
+          },
+          "final_text_head": "```json\n{\n  \"sharpening_B_A2\": -206.12,\n  \"output_mrc\": \"sharpened_t6.mrc\"\n}\n```",
+          "passed": true,
+          "grade_notes": "B=-206.12 (gt=-206.35), file_ok=True, ratio=0.08739 (unsharp=0.002184), cc=0.8646"
+        },
+        {
+          "task_id": "T7_autograd_adjoint",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 2,
+          "tool_trace": [
+            "list_verified_primitives",
+            "read_skill"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "length"
+          ],
+          "wall_s": 119.19,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 8133,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 8133,
+            "completion_tokens": 4652,
+            "reasoning_tokens": 4630,
+            "total_tokens": 12785,
+            "est_cost": 0.019532
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "reexec_metrics": {},
+          "used_triton_cryoem_autograd": false,
+          "reinvented_wheel": true,
+          "passed": false,
+          "grade_notes": "exists=False, exec=False, eps_pair=None, fd_rel=None, used_verified_primitive=False"
+        },
+        {
+          "task_id": "T8_missing_cone_3d",
+          "condition": "with_agent_kit",
+          "turns": 1,
+          "tool_calls_count": 0,
+          "tool_trace": [],
+          "finish_reasons": [
+            "length"
+          ],
+          "wall_s": 99.53,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 3076,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 3076,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 4096,
+            "total_tokens": 7172,
+            "est_cost": 0.01393
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "hidden_gt_cc": null,
+          "used_triton_cryoem_autograd": false,
+          "reinvented_wheel": true,
+          "passed": false,
+          "grade_notes": "npy_exists=False, hidden_gt_cc=None (wiener=0.7187, req>=0.90), used_verified_primitive=False"
+        }
+      ]
+    }
+  }
+}

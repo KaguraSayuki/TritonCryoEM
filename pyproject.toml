@@ -36,6 +36,7 @@ dependencies = [
 
 [project.scripts]
 triton-cryoem-relion = "triton_cryoem.relion_bridge:main"
+triton-cryoem-agent = "triton_cryoem.agent_api:main"
 
 [project.optional-dependencies]
 dev = [

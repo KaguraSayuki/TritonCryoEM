@@ -1,10 +1,10 @@
 cff-version: 1.2.0
-title: "TritonCryoEM: Cross-Platform Pure-Python Triton GPU Operators for Cryo-EM Ab-Initio Reconstruction, Refine3D, CtfRefine, and Multi-GPU Sharding across AMD ROCm and NVIDIA CUDA"
+title: "TritonCryoEM: Cross-Platform Pure-Python Triton & Metal GPU Operators, Differentiable Primitives, and RELION Integration for Single-Particle Cryo-EM"
 message: "If you use TritonCryoEM in your research or software, please cite it using the metadata below."
 type: software
 version: 0.2.3
 doi: "10.5281/zenodo.25093950"
-date-released: "2026-12-17"
+date-released: "2026-12-21"
 license: MIT
 repository-code: "https://github.com/M1yahanya-Yu/TritonCryoEM"
 authors:
@@ -26,10 +26,14 @@ keywords:
   - NVIDIA CUDA
   - expectation-maximization
   - adjoint verification
+  - differentiable cryo-EM
+  - Intel XPU
+  - Apple Metal
 abstract: >-
-  Pure-Python OpenAI Triton GPU operators for cryo-EM zero-prior initial model
-  generation (Ab-Initio), SO(3)/SO(2) Polar-Ring 1D FFT and Flash-Decoding WMMA
-  scoring, multi-scale 3D Fourier orientation search (Refine3D), per-particle
-  defocus refinement (CtfRefine), detergent-micelle suppression, lock-free CSR
-  brick-gather 3D backprojection, and 2D (Particle x Pose) multi-GPU sharding
-  across AMD ROCm (Vega 20 / RDNA 3 / RDNA 4) and NVIDIA CUDA (sm_75+).
+  Pure-Python OpenAI Triton and Apple Metal GPU operators for single-particle
+  cryo-EM zero-prior initial model generation (Ab-Initio), SO(3)/SO(2)
+  Polar-Ring 1D FFT scoring, multi-scale Refine3D, per-particle CtfRefine,
+  detergent-micelle suppression, lock-free CSR 3D backprojection, exact-adjoint
+  PyTorch differentiable primitives, standardized JSON automation interfaces,
+  and native RELION 3.0-5 integration across AMD ROCm, NVIDIA CUDA, Intel XPU,
+  and Apple Silicon (Metal/MPS).

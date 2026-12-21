@@ -1,0 +1,121 @@
+{
+  "device": "NVIDIA GeForce RTX 4090",
+  "backend": "CUDA 13.2",
+  "box_size": 64,
+  "n_particles": 256,
+  "parity_and_adjoint": {
+    "linear_fp32_csr": {
+      "pure_fwd_e2": 7.95234114338344e-07,
+      "fwd_e2": 6.528463220621818e-06,
+      "bwd_e2": 6.479987258066754e-06,
+      "den_e2": 2.845235250596318e-06,
+      "eps_pair": 3.815755866742444e-09,
+      "grad_e2": 6.596650586189707e-06
+    },
+    "linear_op8_fp64": {
+      "pure_fwd_e2": 7.95234114338344e-07,
+      "fwd_e2": 6.528463220621818e-06,
+      "bwd_e2": 6.442901832816705e-06,
+      "den_e2": 5.062999012829352e-07,
+      "eps_pair": 8.25440246126025e-09,
+      "grad_e2": 6.561021283492507e-06
+    },
+    "cubic_catmull_rom": {
+      "pure_fwd_e2": 7.487155293272174e-07,
+      "fwd_e2": 5.778813167525924e-06,
+      "bwd_e2": 5.7917590973588865e-06,
+      "den_e2": 2.181215252418986e-06,
+      "eps_pair": 9.25876285337093e-10,
+      "grad_e2": 5.892349030429396e-06
+    }
+  },
+  "throughput": {
+    "linear_csr_fp32": {
+      "cold_first_call_ms": 1073.32,
+      "steady_median_ms": 3.604,
+      "steady_mean_ms": 3.606,
+      "steady_min_ms": 3.581,
+      "round_medians_ms": [
+        3.613,
+        3.604,
+        3.596
+      ],
+      "round_drift_pct": 0.47,
+      "warmup": 3,
+      "iters_per_round": 12,
+      "rounds": 3,
+      "peak_alloc_mib": 28.39
+    },
+    "linear_op8_fp64": {
+      "cold_first_call_ms": 18.06,
+      "steady_median_ms": 3.954,
+      "steady_mean_ms": 3.951,
+      "steady_min_ms": 3.909,
+      "round_medians_ms": [
+        3.961,
+        3.956,
+        3.941
+      ],
+      "round_drift_pct": 0.51,
+      "warmup": 3,
+      "iters_per_round": 12,
+      "rounds": 3,
+      "peak_alloc_mib": 36.75
+    },
+    "cubic_catmull_rom": {
+      "cold_first_call_ms": 956.09,
+      "steady_median_ms": 4.105,
+      "steady_mean_ms": 4.109,
+      "steady_min_ms": 4.079,
+      "round_medians_ms": [
+        4.102,
+        4.125,
+        4.107
+      ],
+      "round_drift_pct": 0.56,
+      "warmup": 3,
+      "iters_per_round": 12,
+      "rounds": 3,
+      "peak_alloc_mib": 24.77
+    }
+  },
+  "demo_missing_cone": {
+    "wiener_cc": 0.9066,
+    "csr_fp32": {
+      "cc": 0.9675,
+      "final_loss": 0.011075221002101898,
+      "evals": 50,
+      "wall_s": 0.732,
+      "peak_alloc_mib": 142.42
+    },
+    "op8_fp64": {
+      "cc": 0.9674,
+      "final_loss": 0.011075295507907867,
+      "evals": 50,
+      "wall_s": 0.736,
+      "peak_alloc_mib": 150.5
+    },
+    "broken_kx0": {
+      "cc": 0.9296,
+      "final_loss": 0.011281115934252739,
+      "evals": 56,
+      "wall_s": 0.675,
+      "peak_alloc_mib": 106.48
+    }
+  },
+  "demo_3dva_micelle": {
+    "plain": {
+      "z_corr": 0.2346,
+      "mode_cc": 0.1012,
+      "wall_s": 1.482,
+      "peak_alloc_mib": 48.51
+    },
+    "micelle_deflated": {
+      "z_corr": 1.0,
+      "mode_cc": 0.997,
+      "wall_s": 1.518,
+      "peak_alloc_mib": 50.81
+    }
+  },
+  "total_wall_s": 23.32
+}

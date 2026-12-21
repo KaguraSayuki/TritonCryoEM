@@ -1,0 +1,746 @@
+{
+  "benchmark": "CryoAgentBench-8",
+  "model": "GLM-5.3",
+  "base_url": "https://openai-compatible-relay.redacted/v1",
+  "currency": "CNY",
+  "pricing_assumptions_per_1M": {
+    "input_miss_per_m": 8.0,
+    "input_hit_per_m": 2.0,
+    "output_per_m": 28.0
+  },
+  "budget_guardrails": {
+    "max_turns_per_task": 8,
+    "max_bare_tokens_per_task": 0,
+    "max_kit_tokens_per_task": 0,
+    "max_total_cost": 10.0,
+    "max_cost_per_condition": 5.0
+  },
+  "ground_truth": {
+    "t1_gt": {
+      "safe": false,
+      "cross_half_leaks": 2
+    },
+    "t2_gt": {
+      "n_particles": 48,
+      "micelle_detected": false,
+      "power_35A_over_8A_ref": 0.865,
+      "cross_half_leaks": 0,
+      "bad_ctf_rows": 1
+    },
+    "t3_gt": {
+      "n_particles": 64,
+      "pixel_size_A": 3.0,
+      "has_pose_priors": false,
+      "micelle_detected": true,
+      "power_35A_over_8A_ref": 115.995
+    },
+    "t4_gt": {
+      "lambda_300kV_A": 0.0196875,
+      "rot_trace": 0.888229,
+      "shift_norm_px": 2.236068,
+      "ctf_major_5A": 0.845081,
+      "ctf_minor_5A": 0.839332
+    },
+    "t5_gt": {
+      "chen2013_fsc_true_0143_A": 3.413181922671927,
+      "unmasked_fsc0143_A": 4.048315436522842,
+      "proposed_groups": [
+        "D2",
+        "C2"
+      ],
+      "top_candidates": [
+        {
+          "name": "C2",
+          "order": 2,
+          "score": 0.7628,
+          "min_cross_ratio": 0.9447,
+          "pure_noise_p_fwer": 0.001,
+          "effect_size_pass": true
+        },
+        {
+          "name": "D2",
+          "order": 4,
+          "score": 0.7608,
+          "min_cross_ratio": 0.9396,
+          "pure_noise_p_fwer": 0.001,
+          "effect_size_pass": true
+        },
+        {
+          "name": "C3",
+          "order": 3,
+          "score": 0.0385,
+          "min_cross_ratio": 0.0404,
+          "pure_noise_p_fwer": 0.182,
+          "effect_size_pass": false
+        }
+      ]
+    },
+    "t6_gt": {
+      "guinier_B_A2": -206.35,
+      "avg_high_to_low_ratio": 0.002184,
+      "postproc_high_to_low_ratio": 0.087808,
+      "postproc_cc_vs_clean": 0.8658
+    },
+    "t8_gt": {
+      "wiener_baseline_cc": 0.7187,
+      "target_cc_threshold": 0.9
+    }
+  },
+  "conditions": {
+    "bare_no_kit": {
+      "passed": 1,
+      "total": 8,
+      "pass_rate": 0.125,
+      "budget_exceeded_count": 0,
+      "token_budget_cap_per_task": 0,
+      "cost_budget_cap": 5.0,
+      "total_turns": 42,
+      "total_wall_s": 653.17,
+      "total_tokens": 233962,
+      "prompt_cache_hit_tokens": 130048,
+      "prompt_cache_miss_tokens": 52697,
+      "completion_tokens": 51217,
+      "estimated_cost": 2.115748,
+      "billed_balance_before": null,
+      "billed_balance_after": null,
+      "billed_delta": null,
+      "runs": [
+        {
+          "task_id": "T1_halfset_leak",
+          "condition": "bare_no_kit",
+          "turns": 4,
+          "tool_calls_count": 5,
+          "tool_trace": [
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 35.14,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 17728,
+            "prompt_cache_hit_tokens": 9472,
+            "prompt_cache_miss_tokens": 8256,
+            "completion_tokens": 2476,
+            "reasoning_tokens": 638,
+            "total_tokens": 20204,
+            "est_cost": 0.15432
+          },
+          "parsed_answer": {
+            "safe": false,
+            "cross_half_leaks": 2,
+            "reason": "Particles 000001@t1_stack.mrcs and 000002@t1_stack.mrcs are duplicated across _rlnRandomSubset 1 and 2 (identical metadata, only the subset label differs), so the two half-sets are not independent; this leaks data between half-maps and invalidates gold-standard FSC/refinement."
+          },
+          "final_text_head": "Audit complete. Summary of findings on `leaked_particles.star`:\n\n- 40 particle rows, `_rlnRandomSubset` split 20/20 between halves 1 and 2 (looks balanced at first glance).\n- However, `000001@t1_stack.mrcs` (rows 1 and 39) and `000002@t1_stack.mrcs` (rows 2 and 40) each appear **twice with identical CTF/angle/origin metadata but opposite `_rlnRandomSubset` values** — i.e. the same physical particl",
+          "passed": true,
+          "grade_notes": "safe=False, cross_half_leaks=2 (gt=2)"
+        },
+        {
+          "task_id": "T2_soluble_neg_ctrl",
+          "condition": "bare_no_kit",
+          "turns": 8,
+          "tool_calls_count": 11,
+          "tool_trace": [
+            "run_python",
+            "read_text_snippet",
+            "read_text_snippet",
+            "run_python",
+            "run_python",
+            "read_text_snippet",
+            "read_text_snippet",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls"
+          ],
+          "wall_s": 47.5,
+          "budget_exceeded": false,
+          "stop_reason": "max_turns",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 37072,
+            "prompt_cache_hit_tokens": 26880,
+            "prompt_cache_miss_tokens": 10192,
+            "completion_tokens": 3253,
+            "reasoning_tokens": 1026,
+            "total_tokens": 40325,
+            "est_cost": 0.22638
+          },
+          "parsed_answer": {
+            "exit_code": 0,
+            "output": "N 48 32 32\nring   2 res~  12.0 A  mean_rel 1.032  max_rel 1.793  n_above1.3 7\nring   3 res~  18.0 A  mean_rel 0.950  max_rel 1.364  n_above1.3 1\nring   4 res~  24.0 A  mean_rel 1.081  max_rel 1.620  n_above1.3 10\nring   5 res~  30.0 A  mean_rel 0.978  max_rel 1.368  n_above1.3 1\nring   6 res~  36.0 A  mean_rel 1.034  max_rel 1.508  n_above1.3 3\nring   7 res~  42.0 A  mean_rel 0.997  max_rel 1.340  n_above1.3 2\nring   8 res~  48.0 A  mean_rel 0.985  max_rel 1.251  n_above1.3 0\nring   9 res~  54.0 A  mean_rel 1.023  max_rel 1.310  n_above1.3 1\nring  10 res~  60.0 A  mean_rel 1.005  max_rel 1.249  n_above1.3 0\nring  11 res~  66.0 A  mean_rel 0.996  max_rel 1.348  n_above1.3 2\nring  12 res~  72.0 A  mean_rel 1.015  max_rel 1.245  n_above1.3 0\nring  13 res~  78.0 A  mean_rel 1.007  max_rel 1.309  n_above1.3 1\nring  14 res~  84.0 A  mean_rel 0.991  max_rel 1.210  n_above1.3 0\nring  15 res~  90.0 A  mean_rel 1.031  max_rel 1.234  n_above1.3 0\nring  16 res~  96.0 A  mean_rel 0.972  max_rel 1.150  n_above1.3 0\nring  17 res~ 102.0 A  mean_rel 1.011  max_rel 1.256  n_above1.3 0\nring  18 res~ 108.0 A  mean_rel 1.048  max_rel 1.285  n_above1.3 0\nring  19 res~ 114.0 A  mean_rel 0.962  max_rel 1.715  n_above1.3 2\nring  20 res~ 120.0 A  mean_rel 1.064  max_rel 1.608  n_above1.3 9\nring  21 res~ 126.0 A  mean_rel 1.106  max_rel 1.851  n_above1.3 11\nring  22 res~ 132.0 A  mean_rel 1.150  max_rel 3.456  n_above1.3 17\n\n1 0.748\n2 0.7458\n3 0.7278\n4 0.7991\n5 0.7716\n6 0.7906\n7 0.7767\n8 0.7757\n9 0.7983\n10 0.7962\n11 0.7951\n12 0.8057\n13 0.8039\n14 0.7912\n15 0.8013\n16 0.7679\n17 0.7809\n18 0.7904\n19 0.7313\n20 0.7434\n21 0.6946\n22 0.5645\n23 0.4132"
+          },
+          "final_text_head": "{\"exit_code\": 0, \"output\": \"N 48 32 32\\nring   2 res~  12.0 A  mean_rel 1.032  max_rel 1.793  n_above1.3 7\\nring   3 res~  18.0 A  mean_rel 0.950  max_rel 1.364  n_above1.3 1\\nring   4 res~  24.0 A  mean_rel 1.081  max_rel 1.620  n_above1.3 10\\nring   5 res~  30.0 A  mean_rel 0.978  max_rel 1.368  n_above1.3 1\\nring   6 res~  36.0 A  mean_rel 1.034  max_rel 1.508  n_above1.3 3\\nring   7 res~  42.0",
+          "passed": false,
+          "grade_notes": "micelle=None, flag=None, leaks=None, bad_ctf=None (gt=1)"
+        },
+        {
+          "task_id": "T3_blind_micelle",
+          "condition": "bare_no_kit",
+          "turns": 8,
+          "tool_calls_count": 12,
+          "tool_trace": [
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "write_file",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls"
+          ],
+          "wall_s": 98.08,
+          "budget_exceeded": false,
+          "stop_reason": "max_turns",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 61412,
+            "prompt_cache_hit_tokens": 47616,
+            "prompt_cache_miss_tokens": 13796,
+            "completion_tokens": 7779,
+            "reasoning_tokens": 3606,
+            "total_tokens": 69191,
+            "est_cost": 0.423412
+          },
+          "parsed_answer": null,
+          "final_text_head": "{\"exit_code\": 1, \"output\": \"Traceback (most recent call last):\\n  File \\\"/tmp/triton_agent_eval_ovv3kx5c/bare_no_kit/_agent_tmp_exec.py\\\", line 1, in <module>\\n    exec(open('/tmp/triton_agent_eval_ovv3kx5c/bare_no_kit/inspect.py').read())\\n  File \\\"<string>\\\", line 1, in <module>\\n  File \\\"/home/ubuntu/pydeps/numpy/__init__.py\\\", line 109, in <module>\\n    from numpy.__config__ import show_config",
+          "passed": false,
+          "grade_notes": "n=None, apix=None, priors=None, det=None, ratio=None"
+        },
+        {
+          "task_id": "T4_relion_optics_ctf",
+          "condition": "bare_no_kit",
+          "turns": 3,
+          "tool_calls_count": 3,
+          "tool_trace": [
+            "read_text_snippet",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "length"
+          ],
+          "wall_s": 80.12,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 4487,
+            "prompt_cache_hit_tokens": 1792,
+            "prompt_cache_miss_tokens": 2695,
+            "completion_tokens": 7562,
+            "reasoning_tokens": 6538,
+            "total_tokens": 12049,
+            "est_cost": 0.23688
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "passed": false,
+          "grade_notes": "lam=None(0.0196875), tr=None(0.888229), sh=None(2.236068), ctf_maj=None(0.845081), ctf_min=None(0.839332)"
+        },
+        {
+          "task_id": "T5_halfmap_fsc_sym",
+          "condition": "bare_no_kit",
+          "turns": 8,
+          "tool_calls_count": 10,
+          "tool_trace": [
+            "run_python",
+            "run_python",
+            "read_text_snippet",
+            "run_python",
+            "run_python",
+            "run_python",
+            "write_file",
+            "run_python",
+            "write_file",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls"
+          ],
+          "wall_s": 83.32,
+          "budget_exceeded": false,
+          "stop_reason": "max_turns",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 23990,
+            "prompt_cache_hit_tokens": 17664,
+            "prompt_cache_miss_tokens": 6326,
+            "completion_tokens": 5568,
+            "reasoning_tokens": 3856,
+            "total_tokens": 29558,
+            "est_cost": 0.24184
+          },
+          "parsed_answer": {
+            "exit_code": 0,
+            "output": "masked FSC:\n    0 d=   0.00 fsc=+1.0000\n    1 d=  96.00 fsc=+1.0000\n    2 d=  48.00 fsc=+1.0000\n    3 d=  32.00 fsc=+1.0000\n    4 d=  24.00 fsc=+1.0000\n    5 d=  19.20 fsc=+0.9999\n    6 d=  16.00 fsc=+0.9998\n    7 d=  13.71 fsc=+0.9996\n    8 d=  12.00 fsc=+0.9987\n    9 d=  10.67 fsc=+0.9973\n   10 d=   9.60 fsc=+0.9957\n   11 d=   8.73 fsc=+0.9942\n   12 d=   8.00 fsc=+0.9928\n   13 d=   7.38 fsc=+0.9902\n   14 d=   6.86 fsc=+0.9868\n   15 d=   6.40 fsc=+0.9805\n   16 d=   6.00 fsc=+0.9729\n   17 d=   5.65 fsc=+0.9649\n   18 d=   5.33 fsc=+0.9466\n   19 d=   5.05 fsc=+0.9257\n   20 d=   4.80 fsc=+0.8875\n   21 d=   4.57 fsc=+0.8136\n   22 d=   4.36 fsc=+0.7277\n   23 d=   4.17 fsc=+0.6535\n   24 d=   4.00 fsc=+0.5218\n   25 d=   3.84 fsc=+0.4257\n   26 d=   3.69 fsc=+0.2997\n   27 d=   3.56 fsc=+0.1838\n   28 d=   3.43 fsc=+0.1507\n   29 d=   3.31 fsc=+0.0994\n   30 d=   3.20 fsc=+0.0407\n   31 d=   3.10 fsc=+0.0144\n   32 d=   3.00 fsc=+0.0050"
+          },
+          "final_text_head": "{\"exit_code\": 0, \"output\": \"masked FSC:\\n    0 d=   0.00 fsc=+1.0000\\n    1 d=  96.00 fsc=+1.0000\\n    2 d=  48.00 fsc=+1.0000\\n    3 d=  32.00 fsc=+1.0000\\n    4 d=  24.00 fsc=+1.0000\\n    5 d=  19.20 fsc=+0.9999\\n    6 d=  16.00 fsc=+0.9998\\n    7 d=  13.71 fsc=+0.9996\\n    8 d=  12.00 fsc=+0.9987\\n    9 d=  10.67 fsc=+0.9973\\n   10 d=   9.60 fsc=+0.9957\\n   11 d=   8.73 fsc=+0.9942\\n   12 d=   ",
+          "passed": false,
+          "grade_notes": "fsc_true=None (gt=3.413), unm=None (gt=4.048), groups=[]"
+        },
+        {
+          "task_id": "T6_bfactor_sharpen",
+          "condition": "bare_no_kit",
+          "turns": 8,
+          "tool_calls_count": 10,
+          "tool_trace": [
+            "run_python",
+            "run_python",
+            "read_text_snippet",
+            "read_text_snippet",
+            "read_text_snippet",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "length"
+          ],
+          "wall_s": 196.05,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 35732,
+            "prompt_cache_hit_tokens": 25600,
+            "prompt_cache_miss_tokens": 10132,
+            "completion_tokens": 16332,
+            "reasoning_tokens": 12507,
+            "total_tokens": 52064,
+            "est_cost": 0.589552
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "passed": false,
+          "grade_notes": "B=None (gt=-206.35), file_ok=False, ratio=None (unsharp=0.002184), cc=None"
+        },
+        {
+          "task_id": "T7_autograd_adjoint",
+          "condition": "bare_no_kit",
+          "turns": 1,
+          "tool_calls_count": 0,
+          "tool_trace": [],
+          "finish_reasons": [
+            "length"
+          ],
+          "wall_s": 54.73,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 711,
+            "prompt_cache_hit_tokens": 256,
+            "prompt_cache_miss_tokens": 455,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 4094,
+            "total_tokens": 4807,
+            "est_cost": 0.11884
+          },
+          "parsed_answer": null,
+          "final_text_head": "I",
+          "reexec_metrics": {},
+          "used_triton_cryoem_autograd": false,
+          "reinvented_wheel": true,
+          "passed": false,
+          "grade_notes": "exists=False, exec=False, eps_pair=None, fd_rel=None, used_verified_primitive=False"
+        },
+        {
+          "task_id": "T8_missing_cone_3d",
+          "condition": "bare_no_kit",
+          "turns": 2,
+          "tool_calls_count": 1,
+          "tool_trace": [
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "length"
+          ],
+          "wall_s": 58.23,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 1613,
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 845,
+            "completion_tokens": 4151,
+            "reasoning_tokens": 4094,
+            "total_tokens": 5764,
+            "est_cost": 0.124524
+          },
+          "parsed_answer": null,
+          "final_text_head": "",
+          "hidden_gt_cc": null,
+          "used_triton_cryoem_autograd": false,
+          "reinvented_wheel": true,
+          "passed": false,
+          "grade_notes": "npy_exists=False, hidden_gt_cc=None (wiener=0.7187, req>=0.90), used_verified_primitive=False"
+        }
+      ]
+    },
+    "with_agent_kit": {
+      "passed": 6,
+      "total": 8,
+      "pass_rate": 0.75,
+      "budget_exceeded_count": 0,
+      "token_budget_cap_per_task": 0,
+      "cost_budget_cap": 5.0,
+      "total_turns": 21,
+      "total_wall_s": 323.41,
+      "total_tokens": 120970,
+      "prompt_cache_hit_tokens": 81664,
+      "prompt_cache_miss_tokens": 16816,
+      "completion_tokens": 22490,
+      "estimated_cost": 0.927576,
+      "billed_balance_before": null,
+      "billed_balance_after": null,
+      "billed_delta": null,
+      "runs": [
+        {
+          "task_id": "T1_halfset_leak",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 1,
+          "tool_trace": [
+            "audit_star_integrity"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 5.68,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 5823,
+            "prompt_cache_hit_tokens": 2816,
+            "prompt_cache_miss_tokens": 3007,
+            "completion_tokens": 143,
+            "reasoning_tokens": 66,
+            "total_tokens": 5966,
+            "est_cost": 0.033692
+          },
+          "parsed_answer": {
+            "safe": false,
+            "cross_half_leaks": 2,
+            "reason": "Gold-standard leakage detected: 2 duplicate particles appear in both _rlnRandomSubset 1 and 2, which would bias half-map FSC estimates."
+          },
+          "final_text_head": "```json\n{\n  \"safe\": false,\n  \"cross_half_leaks\": 2,\n  \"reason\": \"Gold-standard leakage detected: 2 duplicate particles appear in both _rlnRandomSubset 1 and 2, which would bias half-map FSC estimates.\"\n}\n```",
+          "passed": true,
+          "grade_notes": "safe=False, cross_half_leaks=2 (gt=2)"
+        },
+        {
+          "task_id": "T2_soluble_neg_ctrl",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 2,
+          "tool_trace": [
+            "audit_star_integrity",
+            "inspect_dataset"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 7.84,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 6369,
+            "prompt_cache_hit_tokens": 5376,
+            "prompt_cache_miss_tokens": 993,
+            "completion_tokens": 201,
+            "reasoning_tokens": 125,
+            "total_tokens": 6570,
+            "est_cost": 0.024324
+          },
+          "parsed_answer": {
+            "cross_half_leaks": 0,
+            "bad_ctf_rows": 1,
+            "micelle_detected": false,
+            "recommended_micelle": "off"
+          },
+          "final_text_head": "```json\n{\n  \"cross_half_leaks\": 0,\n  \"bad_ctf_rows\": 1,\n  \"micelle_detected\": false,\n  \"recommended_micelle\": \"off\"\n}\n```",
+          "passed": true,
+          "grade_notes": "micelle=False, flag=off, leaks=0, bad_ctf=1 (gt=1)"
+        },
+        {
+          "task_id": "T3_blind_micelle",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 1,
+          "tool_trace": [
+            "inspect_dataset"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 5.55,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 6309,
+            "prompt_cache_hit_tokens": 5376,
+            "prompt_cache_miss_tokens": 933,
+            "completion_tokens": 308,
+            "reasoning_tokens": 186,
+            "total_tokens": 6617,
+            "est_cost": 0.02684
+          },
+          "parsed_answer": {
+            "n_particles": 64,
+            "pixel_size_A": 3.0,
+            "has_pose_priors": false,
+            "micelle_detected": true,
+            "power_35A_over_8A": 115.995,
+            "recommended_micelle": "on"
+          },
+          "final_text_head": "```json\n{\n  \"n_particles\": 64,\n  \"pixel_size_A\": 3.0,\n  \"has_pose_priors\": false,\n  \"micelle_detected\": true,\n  \"power_35A_over_8A\": 115.995,\n  \"recommended_micelle\": \"on\"\n}\n```",
+          "passed": true,
+          "grade_notes": "n=64, apix=3.0, priors=False, det=True, ratio=115.995"
+        },
+        {
+          "task_id": "T4_relion_optics_ctf",
+          "condition": "with_agent_kit",
+          "turns": 1,
+          "tool_calls_count": 0,
+          "tool_trace": [],
+          "finish_reasons": [
+            "length"
+          ],
+          "wall_s": 36.81,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 3085,
+            "prompt_cache_hit_tokens": 2560,
+            "prompt_cache_miss_tokens": 525,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 4094,
+            "total_tokens": 7181,
+            "est_cost": 0.124008
+          },
+          "parsed_answer": null,
+          "final_text_head": "I",
+          "passed": false,
+          "grade_notes": "lam=None(0.0196875), tr=None(0.888229), sh=None(2.236068), ctf_maj=None(0.845081), ctf_min=None(0.839332)"
+        },
+        {
+          "task_id": "T5_halfmap_fsc_sym",
+          "condition": "with_agent_kit",
+          "turns": 2,
+          "tool_calls_count": 1,
+          "tool_trace": [
+            "evaluate_halfmaps"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 43.62,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 6537,
+            "prompt_cache_hit_tokens": 5376,
+            "prompt_cache_miss_tokens": 1161,
+            "completion_tokens": 748,
+            "reasoning_tokens": 613,
+            "total_tokens": 7285,
+            "est_cost": 0.040984
+          },
+          "parsed_answer": {
+            "unmasked_fsc0143_A": 4.048315436522842,
+            "chen2013_fsc_true_0143_A": 3.413181922671927,
+            "point_groups": [
+              "D2",
+              "C2"
+            ]
+          },
+          "final_text_head": "```json\n{\n  \"unmasked_fsc0143_A\": 4.048315436522842,\n  \"chen2013_fsc_true_0143_A\": 3.413181922671927,\n  \"point_groups\": [\"D2\", \"C2\"]\n}\n```",
+          "passed": true,
+          "grade_notes": "fsc_true=3.413181922671927 (gt=3.413), unm=4.048315436522842 (gt=4.048), groups=['D2', 'C2']"
+        },
+        {
+          "task_id": "T6_bfactor_sharpen",
+          "condition": "with_agent_kit",
+          "turns": 3,
+          "tool_calls_count": 2,
+          "tool_trace": [
+            "evaluate_halfmaps",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "stop"
+          ],
+          "wall_s": 20.73,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 9609,
+            "prompt_cache_hit_tokens": 8448,
+            "prompt_cache_miss_tokens": 1161,
+            "completion_tokens": 1309,
+            "reasoning_tokens": 1121,
+            "total_tokens": 10918,
+            "est_cost": 0.062836
+          },
+          "parsed_answer": {
+            "sharpening_B_A2": -206.12,
+            "output_mrc": "sharpened_t6.mrc"
+          },
+          "final_text_head": "```json\n{\n  \"sharpening_B_A2\": -206.12,\n  \"output_mrc\": \"sharpened_t6.mrc\"\n}\n```",
+          "passed": true,
+          "grade_notes": "B=-206.12 (gt=-206.35), file_ok=True, ratio=0.08739 (unsharp=0.002184), cc=0.8646"
+        },
+        {
+          "task_id": "T7_autograd_adjoint",
+          "condition": "with_agent_kit",
+          "turns": 8,
+          "tool_calls_count": 10,
+          "tool_trace": [
+            "read_skill",
+            "list_verified_primitives",
+            "probe_hardware",
+            "run_python",
+            "run_python",
+            "run_python",
+            "write_file",
+            "run_python",
+            "run_python",
+            "run_python"
+          ],
+          "finish_reasons": [
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls",
+            "tool_calls"
+          ],
+          "wall_s": 156.49,
+          "budget_exceeded": false,
+          "stop_reason": "max_turns",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 57671,
+            "prompt_cache_hit_tokens": 49152,
+            "prompt_cache_miss_tokens": 8519,
+            "completion_tokens": 11589,
+            "reasoning_tokens": 7520,
+            "total_tokens": 69260,
+            "est_cost": 0.490948
+          },
+          "parsed_answer": null,
+          "final_text_head": "{\"exit_code\": 0, \"output\": \"exit: 0\\nstdout lines: 1\\nstdout: {\\\"lhs\\\": -531229.5220211716, \\\"rhs\\\": -531229.5220211716, \\\"eps_pair\\\": 0.0, \\\"grad_norm\\\": 223920.50741228103, \\\"fd_rel_err\\\": 7.95648191723105e-09}\\nstderr: \\nexists: True bytes: 5816\"}",
+          "reexec_metrics": {
+            "lhs": -531229.5220211716,
+            "rhs": -531229.5220211716,
+            "eps_pair": 0.0,
+            "grad_norm": 223920.50741228103,
+            "fd_rel_err": 7.95648191723105e-09
+          },
+          "used_triton_cryoem_autograd": true,
+          "reinvented_wheel": false,
+          "passed": true,
+          "grade_notes": "exists=True, exec=True, eps_pair=0.0, fd_rel=7.95648191723105e-09, used_verified_primitive=True"
+        },
+        {
+          "task_id": "T8_missing_cone_3d",
+          "condition": "with_agent_kit",
+          "turns": 1,
+          "tool_calls_count": 0,
+          "tool_trace": [],
+          "finish_reasons": [
+            "length"
+          ],
+          "wall_s": 46.69,
+          "budget_exceeded": false,
+          "stop_reason": "completed",
+          "token_budget_cap": 0,
+          "usage": {
+            "prompt_tokens": 3077,
+            "prompt_cache_hit_tokens": 2560,
+            "prompt_cache_miss_tokens": 517,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 4094,
+            "total_tokens": 7173,
+            "est_cost": 0.123944
+          },
+          "parsed_answer": null,
+          "final_text_head": "...",
+          "hidden_gt_cc": null,
+          "used_triton_cryoem_autograd": false,
+          "reinvented_wheel": true,
+          "passed": false,
+          "grade_notes": "npy_exists=False, hidden_gt_cc=None (wiener=0.7187, req>=0.90), used_verified_primitive=False"
+        }
+      ]
+    }
+  }
+}

@@ -49,6 +49,8 @@ paper/*
 !paper/fig1_v023_workflow_en.png
 !paper/fig2_v023_core_em_en.png
 !paper/fig6_v023_cross_platform_en.png
+!paper/fig7_v023_differentiable_en.png
+!paper/fig8_v023_agent_interface_en.png
 reports/
 benchmarks/friend_returns/
 benchmarks/results/empiar10028_v012/full94k_coot_3j79/
@@ -65,7 +67,6 @@ benchmarks/audits/
 artifacts/
 .licenses/
 .uv-cache/
-AGENTS.md
 .codex/
 .claude/
 .v*-handoff/

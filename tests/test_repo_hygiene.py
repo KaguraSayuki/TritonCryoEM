@@ -31,11 +31,13 @@ SINGLE_SOURCE_ROOT_FILES = {
 
 ALLOWED_TOP_LEVEL_DIRS = {
     ".github",
+    "agent_kit",
     "benchmarks",
     "docs",
     "figures",
     "friend_benchmark_kit",
     "paper",
+    "skills",
     "tests",
     "triton_cryoem",
 }
@@ -84,7 +86,7 @@ def test_clean_top_level_layout_and_no_binary_archives() -> None:
         assert all(ord(ch) < 128 for ch in rel), f"Non-ASCII tracked path causes cross-platform Git quoting issues: {rel!r}"
         parts = pathlib.PurePosixPath(rel).parts
         name = parts[-1].lower()
-        assert name not in {"agents.md", ".env"}, f"Local file tracked: {rel}"
+        assert name not in {".env"}, f"Local file tracked: {rel}"
         assert "verification_notes" not in name, f"Internal review notes tracked: {rel}"
         assert not name.startswith(("nvidia_smi_q_", "benchmark_log_")), f"Raw device log tracked: {rel}"
         assert rel not in {"hardware_probe.json", "HARDWARE_FACTS.md"}, f"Local probe output tracked: {rel}"
