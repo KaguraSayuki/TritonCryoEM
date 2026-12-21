@@ -164,15 +164,15 @@ triton-cryoem-relion --in_parts External/job002_class2d/run_data.star \
   --mode global --sym C1 --global_views 1024,2048,4096 --solvent_mask auto --devices auto
 
 # Phase 3 — multi-scale local Refine3D (Bayesian Top-K soft M-step, whitening, paired cone & 1D CtfRefine,
-#           optional Rank-5 annular micelle deflation --micelle on|auto, per-half mask + 1D Wiener & Chen 2013 FSC)
+#           optional Rank-5 annular micelle deflation --micelle on, per-half mask + 1D Wiener & Chen 2013 FSC)
 triton-cryoem-relion --in_parts External/job004_global/run_data.star \
   --in_3dref External/job004_global/run_class001.mrc --o External/job005_refine/ \
   --mode refine --sym C1 --iterations 1 --posterior_mode soft --whitening 1 \
-  --defocus_polish 1 --micelle auto --solvent_mask auto --wiener_filter 1 --oversample 1.5 --devices auto
+  --defocus_polish 1 --micelle off --solvent_mask auto --wiener_filter 1 --oversample 1.5 --devices auto
 
 # End-to-end zero-prior blind pipeline (Stage 0 -> Phase 1 -> Phase 2 -> Phase 3 -> PostProcess)
 triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --o External/job006_blind/ --mode blind --sym C1 --micelle auto --defocus_polish 1 --devices auto
+  --o External/job006_blind/ --mode blind --sym C1 --micelle off --defocus_polish 1 --devices auto
 
 # Direct 3D reconstruction from existing poses (with cubic-lattice symmetry collapse & optional masked FSC)
 triton-cryoem-relion --in_parts Select/job001/particles.star \

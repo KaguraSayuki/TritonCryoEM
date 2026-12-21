@@ -99,7 +99,7 @@ export RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE="$(command -v triton-cryoem-relion
 
 # Or run any full/single stage via RELION External job CLI
 triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --o External/job006_blind/ --mode blind --sym C1 --micelle auto --defocus_polish 1 --devices auto
+  --o External/job006_blind/ --mode blind --sym C1 --micelle off --defocus_polish 1 --devices auto
 ```
 
 ```python

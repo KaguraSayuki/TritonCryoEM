@@ -203,10 +203,9 @@ def inspect_dataset(
     *,
     max_micelle_samples: int = 512,
     run_micelle_check: bool = True,
-    micelle_threshold: float = 2.5,
     invert_contrast: bool = True,
 ) -> dict[str, Any]:
-    """Safely inspect a RELION .star dataset (metadata + bounded-memory micelle check)."""
+    """Safely inspect a RELION .star dataset (metadata + bounded-memory radial spectral summary)."""
     path = Path(star_path)
     if not path.exists():
         return {"status": "error", "error": f"STAR file not found: {path}"}
@@ -316,13 +315,13 @@ def inspect_dataset(
                 spectra.append(torch.fft.rfft2(torch.fft.ifftshift(t, dim=(-2, -1))))
         if spectra:
             obs = torch.cat(spectra, dim=0)
-            micelle_diag = diagnose_micelle_spectrum(obs, fov=float(apix * box_size), threshold=micelle_threshold)
+            micelle_diag = diagnose_micelle_spectrum(obs, fov=float(apix * box_size))
 
-    micelle_flag = "on" if (micelle_diag and micelle_diag.get("micelle_detected")) else "auto"
+    micelle_flag = "off"
     recommended_mode = "refine" if has_pose_priors else "blind"
     next_actions = [
         f"Run audit_star_integrity('{path}') before launching GPU compute.",
-        f"Start with run_stage(mode='{recommended_mode}', ..., micelle='{micelle_flag}', dry_run=True) to verify CLI flags.",
+        f"Start with run_stage(mode='{recommended_mode}', ..., micelle='off', dry_run=True) to verify CLI flags; set micelle='on' explicitly if the sample buffer contains a detergent micelle or nanodisc.",
     ]
     if not has_pose_priors:
         next_actions.append(
@@ -642,7 +641,7 @@ def run_stage(
     devices: str | None = None,
     batch_size: int = 64,
     iterations: int | None = None,
-    micelle: str = "auto",
+    micelle: str = "off",
     solvent_mask: str = "auto",
     defocus_polish: bool = False,
     detect_sym: bool = False,
@@ -656,8 +655,8 @@ def run_stage(
     """Build or run a verified `triton-cryoem-relion` stage with log redirection and JSON output."""
     if mode not in _VALID_MODES:
         return {"status": "error", "error": f"mode must be one of {_VALID_MODES}, got {mode!r}"}
-    if micelle not in ("off", "on", "auto"):
-        return {"status": "error", "error": f"micelle must be 'off', 'on', or 'auto', got {micelle!r}"}
+    if micelle not in ("off", "on"):
+        return {"status": "error", "error": f"micelle must be 'off' or 'on', got {micelle!r}"}
     if solvent_mask not in ("off", "auto"):
         return {"status": "error", "error": f"solvent_mask must be 'off' or 'auto', got {solvent_mask!r}"}
 
@@ -832,7 +831,7 @@ def _parse_and_dispatch(argv):
     p_run.add_argument("--devices", default=None)
     p_run.add_argument("--batch-size", type=int, default=64)
     p_run.add_argument("--iterations", type=int, default=None)
-    p_run.add_argument("--micelle", choices=("off", "on", "auto"), default="auto")
+    p_run.add_argument("--micelle", choices=("off", "on"), default="off")
     p_run.add_argument("--solvent-mask", choices=("off", "auto"), default="auto")
     p_run.add_argument("--defocus-polish", action="store_true")
     p_run.add_argument("--detect-sym", action="store_true")

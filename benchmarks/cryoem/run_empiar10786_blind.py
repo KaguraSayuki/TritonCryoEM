@@ -198,7 +198,7 @@ def stage0(st, *, probe=False, auto_freeze=None, n_classes=32, mass_kda=MASS_KDA
         atomic(folder / "micelle_diag.json", mic_diag)
         print(
             f"[Micelle-Diag H{h + 1}] P(35A)/P(8A)={mic_diag['power_35A_over_8A']:.3f}, "
-            f"P(4.5A)/P(8A)={mic_diag['power_4p5A_over_8A']:.3f}, detected={mic_diag['micelle_detected']}",
+            f"P(4.5A)/P(8A)={mic_diag['power_4p5A_over_8A']:.3f}",
             flush=True,
         )
     if not (torch.isfinite(noise).all() and torch.isfinite(tau).all() and (noise > 0).all()):
@@ -826,13 +826,7 @@ def run(a):
         states = [load(out / f"stage0_half{h + 1}" / "centering.pt") for h in range(len(streams))]
         diags = [s.get("micelle_diag", {}) for s in states]
         avg_p35 = sum(float(d.get("power_35A_over_8A", 0.0)) for d in diags) / max(1, len(diags))
-        detected = any(bool(d.get("micelle_detected", False)) for d in diags)
-        use_micelle = True if a.micelle == "on" else (detected if a.micelle == "auto" else False)
-        if a.micelle == "off" and detected:
-            print(
-                f"[Micelle-Hint] Strong 35A/8A ratio ({avg_p35:.2f}x) detected; consider --micelle on.",
-                flush=True,
-            )
+        use_micelle = a.micelle == "on"
         print(
             f"[Micelle] mode={a.micelle}, active={use_micelle}, mean_P35/P8={avg_p35:.3f}",
             flush=True,

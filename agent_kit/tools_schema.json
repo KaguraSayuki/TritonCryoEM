@@ -34,7 +34,7 @@
     {
       "name": "inspect_dataset",
       "cli_subcommand": "inspect",
-      "description": "Safely inspect a RELION .star dataset (metadata, box/pixel size, poses, half-sets) and run a bounded-memory blind 2D micelle spectrum diagnostic.",
+      "description": "Safely inspect a RELION .star dataset (metadata, box/pixel size, poses, half-sets) and optional bounded-memory 2D radial power-ratio diagnostic.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -47,17 +47,12 @@
             "default": 512,
             "minimum": 16,
             "maximum": 4096,
-            "description": "Maximum subsampled particles read for blind micelle spectrum diagnosis."
+            "description": "Maximum subsampled particles read for radial spectral summary."
           },
           "run_micelle_check": {
             "type": "boolean",
             "default": true,
-            "description": "Whether to compute P(35 A)/P(8 A) micelle halo diagnostic when stacks and torch/mrcfile are available."
-          },
-          "micelle_threshold": {
-            "type": "number",
-            "default": 2.5,
-            "description": "P(35 A)/P(8 A) ratio threshold to flag a detergent micelle halo."
+            "description": "Whether to compute read-only P(35 A)/P(8 A) and P(4.5 A)/P(8 A) radial spectral ratios when stacks and torch/mrcfile are available."
           },
           "invert_contrast": {
             "type": "boolean",
@@ -197,8 +192,9 @@
           },
           "micelle": {
             "type": "string",
-            "enum": ["off", "on", "auto"],
-            "default": "auto"
+            "enum": ["off", "on"],
+            "default": "off",
+            "description": "Enable Rank-5 annular micelle deflation explicitly ('on') when experimental sample buffer contains detergent micelles or nanodiscs."
           },
           "solvent_mask": {
             "type": "string",

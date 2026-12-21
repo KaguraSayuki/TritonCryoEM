@@ -19,12 +19,12 @@ triton-cryoem-agent inspect --star-path particles.star
 triton-cryoem-agent audit --star-path particles.star
 ```
 - **Stop immediately** if `audit` returns `"passed": false` (e.g., cross-half duplicate particle leakage or invalid CTF parameters).
-- Check `metrics.micelle_diagnostic`: if `micelle_detected` is `true` (`P(35 A)/P(8 A) >= 2.5`), pass `--micelle on` (otherwise `--micelle auto`).
+- Detergent micelle presence is known experimental sample-buffer metadata: pass `--micelle on` explicitly for detergent-solubilized membrane proteins or nanodiscs, and `--micelle off` (default) for soluble complexes (`metrics.micelle_diagnostic` reports read-only `P(35 A)/P(8 A)` spectral ratios for reference).
 
 ## Step 3: Route to the Right Mode
 | Dataset State (`inspect` output) | Mode | Key Flags |
 |---|---|---|
-| No poses (`has_pose_priors=false`), well-centered or `>= 100 kDa` | `blind` (or `class2d` -> `abinitio` -> `global` -> `refine`) | `--sym C1 --micelle auto --solvent-mask auto --detect-sym` |
+| No poses (`has_pose_priors=false`), well-centered or `>= 100 kDa` | `blind` (or `class2d` -> `abinitio` -> `global` -> `refine`) | `--sym C1 --micelle off --solvent-mask auto --detect-sym` (`--micelle on` if detergent-solubilized) |
 | No poses (`has_pose_priors=false`), raw uncentered small complex (`< 80 kDa`) | `class2d` first; inspect centering before `abinitio` | Stage 0 on raw `<80 kDa` low-SNR stacks can drift; verify centering (see `triton_cryoem/radial_center.py`) before trusting blind Phase 1 |
 | Coarse poses/initial map available | `global` then `refine` | `--in-3dref init.mrc --solvent-mask auto` |
 | Refined consensus poses available | `refine` (or `reconstruct` for single-pass M-step) | `--in-3dref ref.mrc --defocus-polish --oversample 1.5` |

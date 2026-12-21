@@ -164,15 +164,15 @@ triton-cryoem-relion --in_parts External/job002_class2d/run_data.star \
   --mode global --sym C1 --global_views 1024,2048,4096 --solvent_mask auto --devices auto
 
 # Phase 3 —— 多尺度局部 Refine3D（贝叶斯 Top-K 软后验 M-step、彩色噪声白化、配对局部锥与一维 CtfRefine、
-#           可选 Rank-5 环形胶束抑制 --micelle on|auto、半集独立掩膜 + 一维 Wiener 与 Chen 2013 后处理）
+#           可选 Rank-5 环形胶束抑制 --micelle on、半集独立掩膜 + 一维 Wiener 与 Chen 2013 后处理）
 triton-cryoem-relion --in_parts External/job004_global/run_data.star \
   --in_3dref External/job004_global/run_class001.mrc --o External/job005_refine/ \
   --mode refine --sym C1 --iterations 1 --posterior_mode soft --whitening 1 \
-  --defocus_polish 1 --micelle auto --solvent_mask auto --wiener_filter 1 --oversample 1.5 --devices auto
+  --defocus_polish 1 --micelle off --solvent_mask auto --wiener_filter 1 --oversample 1.5 --devices auto
 
 # 全流程零先验盲重构（Stage 0 -> Phase 1 -> Phase 2 -> Phase 3 -> 后处理）
 triton-cryoem-relion --in_parts Select/job001/particles.star \
-  --o External/job006_blind/ --mode blind --sym C1 --micelle auto --defocus_polish 1 --devices auto
+  --o External/job006_blind/ --mode blind --sym C1 --micelle off --defocus_polish 1 --devices auto
 
 # 基于已有姿态的直接三维重构（自动立方晶格对称折叠与可选掩膜 FSC）
 triton-cryoem-relion --in_parts Select/job001/particles.star \

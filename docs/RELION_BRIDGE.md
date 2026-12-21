@@ -80,7 +80,7 @@ triton-cryoem-relion \
   --solvent_mask auto --wiener_filter 1 --oversample 1.5 --devices auto
 ```
 
-- **Membrane proteins (detergent micelle / nanodisc):** add `--micelle on` (or `--micelle auto` to run the blind `P(35 Å)/P(8 Å)` spectral diagnostic independently per half) and optional `--micelle_band 16,50`.
+- **Membrane proteins (detergent micelle / nanodisc):** add `--micelle on` explicitly based on known sample-buffer composition, and optional `--micelle_band 16,50`.
 - **User mask from RELION MaskCreate:** pass `--in_mask MaskCreate/job004/mask.mrc`.
 - **Automatic point-group symmetry detection from C1 half-maps:** add `--detect_sym 1` to write the cross-half detection report into `fsc_summary.json`.
 - **Strict bitwise half-set isolation:** keep `--wiener_filter 0` (the default for `refine` and `reconstruct`) so half 1 and half 2 share zero scalars during reconstruction/refinement.
@@ -93,7 +93,7 @@ Runs Stage 0 → Phase 1 → Phase 2 → Phase 3 → 1D `CtfRefine` → Chen (20
 triton-cryoem-relion \
   --in_parts Select/job001/particles.star \
   --o External/job010_blind/ \
-  --mode blind --sym C1 --micelle auto --mass_kda 200 \
+  --mode blind --sym C1 --micelle off --mass_kda 200 \
   --defocus_polish 1 --oversample 1.5 --devices auto
 ```
 
@@ -133,7 +133,7 @@ Then add `--external_reconstruct` under *Running → Additional arguments* in RE
    - `mode` = `refine` (or `blind`, `global`, `class2d`, `abinitio`, `reconstruct`)
    - `sym` = `C1` (or `D2`, `O`, etc.)
    - `devices` = `auto`
-   - `micelle` = `auto`
+   - `micelle` = `off` (set `on` explicitly for detergent-solubilized membrane proteins)
    - `solvent_mask` = `auto`
    - `defocus_polish` = `1`
 4. Under **Running**, set **Number of threads** (`--j`) as desired and click **Run!**. You can abort cleanly at any time from the RELION GUI (`RELION_JOB_ABORT_NOW`).

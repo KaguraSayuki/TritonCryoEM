@@ -200,14 +200,15 @@ def test_micelle_diagnostic_and_deflator_match_fp64_reference():
     rng = torch.Generator().manual_seed(77)
     flat = torch.complex(torch.randn((16, d, d // 2 + 1), generator=rng), torch.randn((16, d, d // 2 + 1), generator=rng))
     diag_flat = diagnose_micelle_spectrum(flat, fov)
-    assert diag_flat["micelle_detected"] is False
+    assert "micelle_detected" not in diag_flat
+    assert diag_flat["power_35A_over_8A"] < 2.0
 
     mic_obs = flat.clone()
     shell_boost = torch.exp(-0.5 * ((rr - fov / 35.0) / 1.5) ** 2) * 4.0 + 1.0
     mic_obs = mic_obs * shell_boost[None]
     diag_mic = diagnose_micelle_spectrum(mic_obs, fov)
-    assert diag_mic["micelle_detected"] is True
-    assert diag_mic["power_35A_over_8A"] >= 2.5
+    assert "micelle_detected" not in diag_mic
+    assert diag_mic["power_35A_over_8A"] > diag_flat["power_35A_over_8A"] * 5.0
 
     # Verify AnnularMicelleDeflator matches CPU FP64 AnnularProjector exactly!
     v_ref = torch.fft.rfftn(torch.fft.ifftshift(torch.from_numpy(_make_sphere_volume(d, apix)))).to(torch.complex64)
@@ -313,7 +314,7 @@ def test_refine_with_v023_features_cpu(tmp_path):
             "--defocus_step", "100",
             "--posterior_mode", "soft",
             "--whitening", "1",
-            "--micelle", "auto",
+            "--micelle", "on",
             "--solvent_mask", "auto",
             "--wiener_filter", "1",
             "--detect_sym", "1",
@@ -326,7 +327,8 @@ def test_refine_with_v023_features_cpu(tmp_path):
     summary = json.loads((out_dir / "fsc_summary.json").read_text())
     assert summary["posterior_mode"] == "soft"
     assert summary["whitening"] is True
-    assert summary["micelle_mode"] == "auto"
+    assert summary["micelle_mode"] == "on"
+    assert summary["micelle_active_halves"] == [True, True]
     assert summary["gold_standard_wiener_active"] is True
     assert summary["fsc_mask"] == "user"
     assert "detected_symmetry" in summary and "candidates" in summary["detected_symmetry"]
@@ -492,7 +494,7 @@ def test_mode_blind_cpu_end_to_end_and_forbids_reference(tmp_path):
             "--resolutions", "0",
             "--iterations", "1",
             "--batch_size", "4",
-            "--micelle", "auto",
+            "--micelle", "off",
             "--defocus_polish", "1",
             "--device", "cpu",
         ]

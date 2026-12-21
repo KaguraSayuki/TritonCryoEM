@@ -7,7 +7,7 @@ This tutorial walks through reconstructing a Class A GPCR membrane-protein compl
 | Before you start | Conditions in this benchmark |
 |---|---|
 | Starting point | 59,926 deposited, pre-selected particles (320 × 320 px, 0.835 Å/px; ~135 kDa protein + ~50 kDa micelle). Only acquisition CTF parameters are kept, with deterministic even/odd gold-standard half-set splitting |
-| Blind scope | No deposited angles, shifts, or 3D reference are passed in. Initial model is built from white noise in `C1`; only experimental sample-buffer metadata noting detergent micelle presence is passed via `--micelle on` (or `--micelle auto` from the blind 2D spectral ratio) |
+| Blind scope | No deposited angles, shifts, or 3D reference are passed in. Initial model is built from white noise in `C1`; only known experimental sample-buffer metadata noting detergent micelle presence is passed explicitly via `--micelle on` |
 | Pipeline boundary | Single-class ($K=1$) reconstruction from a pre-curated unaligned stack; **excludes** raw-micrograph picking, motion correction, multi-class `Class3D` curation, and multi-body / focused domain refinement |
 | Disk budget | HTTP `Range` streaming packs directly from EBI without storing the ~24.5 GB raw `.mrcs`; compact int16 cache ~9.1 GiB, outputs ~3 GiB; reserve ~15 GiB on a local SSD |
 | Reference run | Single RX 9070 XT 16 GB, native Windows ROCm (Python 3.12, PyTorch `2.9.1+rocm7.13.0`), **3.77 GiB** peak allocated VRAM, **2,072.9 s (34 min 33 s)** pure compute wall-clock (35 min 01 s including 28.1 s Phase 1→2 hand-over), locked final half-map $\mathrm{FSC}_{\mathrm{true},0.143}$ = **3.584 Å** (unmasked **4.163 Å**) |
@@ -60,7 +60,7 @@ Expect `[GPCR-Probe] PASS (Stage0 -> Phase1 -> Phase2 -> Local1, 32 particles)`.
 
 ## 4. Run the Full Zero-Prior Blind Pipeline
 
-Drop `--probe` and enable `--micelle on` (or `--micelle auto`, which triggers automatically when Stage 0's blind 2D radial power ratio $P(35\text{ Å})/P(8\text{ Å}) \ge 2.5$; measured `5.08` on EMPIAR-10786):
+Drop `--probe` and enable `--micelle on` explicitly (for this detergent-solubilized sample, Stage 0 also logs the low-frequency radial power ratio $P(35\text{ Å})/P(8\text{ Å}) = 5.08$):
 
 ```bash
 python -m benchmarks.cryoem.run_empiar10786_blind \
