@@ -202,6 +202,14 @@ def _fixed_shift_angle(
     return (dot * (2.0 * math.pi / d)).to(real_dtype)
 
 
+def _move_metadata(t: torch.Tensor, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Keep the FP64 part of a host leaf's backward pass off MPS."""
+    if device.type == "mps" and t.dtype == torch.float64:
+        # A fused device/dtype copy tries to cast the gradient to FP64 on MPS.
+        return t.to(dtype).to(device)
+    return t.to(device=device, dtype=dtype)
+
+
 def _split_shifts(
     data: torch.Tensor, shifts: torch.Tensor | None,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
@@ -218,10 +226,10 @@ def _split_shifts(
         z = shifts.detach()
         bounded = z.fmod(d) + (shifts - z)
         dtype = torch.float32 if data.device.type == "mps" else shifts.dtype
-        return None, bounded.to(device=data.device, dtype=dtype)
+        return None, _move_metadata(bounded, data.device, dtype)
     if data.device.type != "cpu" and data.dtype == torch.complex64 and shifts.dtype == torch.float64:
         # Both directions need the same FP32 representative, even in FP64 sums.
-        shifts = shifts.fmod(d).to(device=data.device, dtype=torch.float32)
+        shifts = _move_metadata(shifts.fmod(d), data.device, torch.float32)
     return shifts, None
 
 
@@ -650,7 +658,7 @@ def project_3d_to_2d(
     if diff_shifts is not None:
         slices = slices * _shift_phase_grid(d, diff_shifts, sign=-1.0, real_dtype=volume.real.dtype)
     if ctf_params is not None:
-        ctf_params = ctf_params.to(device=volume.device, dtype=volume.real.dtype)
+        ctf_params = _move_metadata(ctf_params, volume.device, volume.real.dtype)
         slices = slices * _ctf_grid_2d(ctf_params, d, r, real_dtype=volume.real.dtype)
     return slices
 
@@ -692,11 +700,11 @@ def backproject_2d_to_3d(
     weighted = particles
     ctf_grid = None
     if ctf_params is not None:
-        ctf_params = ctf_params.to(device=particles.device, dtype=real_dtype)
+        ctf_params = _move_metadata(ctf_params, particles.device, real_dtype)
         ctf_grid = _ctf_grid_2d(ctf_params, d, r, real_dtype=real_dtype)
         weighted = weighted * ctf_grid
     if particle_weights is not None:
-        particle_weights = particle_weights.to(device=particles.device, dtype=real_dtype)
+        particle_weights = _move_metadata(particle_weights, particles.device, real_dtype)
         weighted = weighted * particle_weights[:, None, None]
 
     fixed_shifts, diff_shifts = _split_shifts(particles, shifts)

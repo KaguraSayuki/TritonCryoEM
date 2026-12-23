@@ -67,3 +67,17 @@ def test_learnable_shift_periodicity(device):
     large = small + (2.0**40) * small.sign()
     for got, ref in zip(evaluate(large), evaluate(small), strict=True):
         assert (got - ref).norm() < 1e-5 * ref.norm()
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+def test_fp64_host_shift_gradient_survives_mps_transfer():
+    # Exercise the metadata handoff independently of the native Fourier backend.
+    data = torch.empty(1, 16, 9, device="mps", dtype=torch.complex64)
+    offsets = torch.tensor([[2.0**40 + 0.125, -(2.0**40) - 0.25]],
+                           dtype=torch.float64, requires_grad=True)
+    fixed, bounded = ag._split_shifts(data, offsets)
+    assert fixed is None and bounded.device == data.device
+    assert bounded.dtype == torch.float32
+    torch.testing.assert_close(bounded.cpu(), offsets.detach().fmod(16).float())
+    grad, = torch.autograd.grad(bounded.square().sum(), offsets)
+    torch.testing.assert_close(grad, 2 * offsets.detach().fmod(16))
