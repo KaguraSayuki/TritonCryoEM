@@ -37,6 +37,8 @@ dev = {r.name.lower() for r in map(Requirement, dist.requires)
        if r.marker and r.marker.evaluate({"extra": "dev"})}
 cli = next(ep for ep in dist.entry_points if ep.name == "triton-cryoem-agent")
 assert cli.load()(["schema"]) == 0
+relion = next(ep for ep in dist.entry_points if ep.name == "triton-cryoem-relion")
+assert callable(relion.load())
 assert {"pillow", "matplotlib"} <= dev
 """
     result = subprocess.run([sys.executable, "-c", script], cwd=cwd, check=True,

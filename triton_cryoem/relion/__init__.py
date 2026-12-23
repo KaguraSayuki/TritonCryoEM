@@ -17,7 +17,6 @@ from .particles import (
 )
 from .refine_job import (
     _clone_args_for_blind_phase3,
-    _diagnose_half_micelle,
     _finalize_halfmap_job,
     _json_safe,
     _run_reconstruct_or_refine_core,

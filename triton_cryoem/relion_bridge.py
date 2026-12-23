@@ -22,7 +22,6 @@ from .relion import (
     _check_supported_metadata,
     _clone_args_for_blind_phase3,
     _defocus_grid_from_args,
-    _diagnose_half_micelle,
     _evict_page_cache,
     _finalize_halfmap_job,
     _is_zero_zernike,
