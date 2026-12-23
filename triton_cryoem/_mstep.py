@@ -103,7 +103,10 @@ def _phase_axes(S, H, D: tl.constexpr, WIDTH: tl.constexpr, BLOCK: tl.constexpr)
     # Store only nonnegative frequencies 0..r, for each (row, column) shift.
     t = tl.program_id(0)
     k = tl.arange(0, BLOCK)
-    angle = tl.load(S+t).to(tl.float64)*k*(2*tl.full((), math.pi, tl.float64)/D)
+    # Every k is integral. Remove full box periods before multiplying by
+    # 2*pi so even very large shifts retain their phase in FP64.
+    shift = tl.load(S+t).to(tl.float64) % D
+    angle = shift*k*(2*tl.full((), math.pi, tl.float64)/D)
     tl.store(H+2*(t*WIDTH+k), libdevice.cos(angle), k < WIDTH)
     tl.store(H+2*(t*WIDTH+k)+1, libdevice.sin(angle), k < WIDTH)
 

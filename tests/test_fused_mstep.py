@@ -36,6 +36,22 @@ def _check(acc, expected, tol):
         torch.testing.assert_close(front, front[mirror][:, mirror].conj(), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_factorized_phase_axes_are_box_periodic(dtype):
+    # Use a non-power-of-two box so large integer shifts can have nonzero
+    # remainders. Round the inputs to the requested dtype before the oracle.
+    d, width = 18, 9
+    shifts = torch.tensor(
+        [[2.0**40, -(2.0**60)], [-(2.0**40) - .125, 2.0**35 + .5], [.25, -1.5]],
+        dtype=dtype,
+    )
+    k = torch.arange(width, dtype=torch.float64)
+    angle = shifts.double().fmod(d)[..., None] * k * (2 * math.pi / d)
+    expected = torch.stack((angle.cos(), angle.sin()), dim=-1)
+    actual = _mstep._axes(shifts.cuda(), d, width)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=2e-13, atol=2e-13)
+
+
 def test_split_global_and_hermitian_accumulation():
     # Not divisible by 512. Includes an identity and a negative x orientation.
     n, keep, d = 17, 31, 32
