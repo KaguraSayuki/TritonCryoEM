@@ -397,14 +397,14 @@ def _gpu_project(
     shifts: torch.Tensor | None,
     interpolation: str,
 ) -> torch.Tensor:
-    if _HAS_TRITON and volume.is_cuda and volume.dtype == torch.complex64:
+    if _HAS_TRITON and volume.device.type in ("cuda", "xpu") and volume.dtype == torch.complex64:
         from ._kernels_impl import triton_project_v2
 
         return triton_project_v2(
             _clean_contiguous(volume),
-            _clean_contiguous(rotations.to(torch.float32)),
+            _clean_contiguous(rotations.to(device=volume.device, dtype=torch.float32)),
             fourier_radius_cutoff=r,
-            shifts=None if shifts is None else _clean_contiguous(shifts.to(torch.float32)),
+            shifts=None if shifts is None else _clean_contiguous(shifts.to(device=volume.device, dtype=torch.float32)),
             interpolation=interpolation,
         )
     return _project_torch_ref(volume, rotations, r, shifts=shifts, interpolation=interpolation)
@@ -423,10 +423,11 @@ def _gpu_backproject(
     particle_weights: torch.Tensor | None = None,
     den_weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    if _HAS_TRITON and particles.is_cuda and particles.dtype == torch.complex64:
+    if _HAS_TRITON and particles.device.type in ("cuda", "xpu") and particles.dtype == torch.complex64:
         if acc_dtype == torch.float64:
-            if interpolation == "cubic":
-                # Keep exact FP64 accumulation on GPU for cubic via portable PyTorch reference.
+            if interpolation == "cubic" or particles.device.type == "xpu":
+                # The factorized FP64 accumulator below requires CUDA/HIP.
+                # Keep XPU FP64 accumulation on the input device via PyTorch.
                 return _backproject_torch_ref(
                     particles,
                     rotations,
@@ -478,11 +479,11 @@ def _gpu_backproject(
 
         num, den = triton_mstep_backproject_v2(
             _clean_contiguous(particles),
-            _clean_contiguous(rotations.to(torch.float32)),
+            _clean_contiguous(rotations.to(device=particles.device, dtype=torch.float32)),
             ctf_params=None if ctf_params is None else _clean_contiguous(ctf_params.to(torch.float32)),
             particle_weights=None if particle_weights is None else _clean_contiguous(particle_weights.to(torch.float32)),
             fourier_radius_cutoff=r,
-            shifts=None if shifts is None else _clean_contiguous(shifts.to(torch.float32)),
+            shifts=None if shifts is None else _clean_contiguous(shifts.to(device=particles.device, dtype=torch.float32)),
             interpolation=interpolation,
         )
         return num, (den if return_weights else None)

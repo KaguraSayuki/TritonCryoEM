@@ -6,6 +6,12 @@ fused periodic 2-D and 3-D interpolation kernels used by the polar scorer.
 The ROCm-specific reconstruction drivers and WMMA kernels still have their
 original hardware requirements.
 
+For complex64 XPU tensors, `triton_cryoem.autograd.project_3d_to_2d`
+and `triton_cryoem.autograd.backproject_2d_to_3d` use the same Triton
+kernels for the forward pass and the adjoint. When you request
+`acc_dtype=torch.float64`, backprojection uses the PyTorch reference
+on the XPU and requires device support for FP64.
+
 ## Run from a source checkout on Linux
 
 Use a fresh Python environment with an Intel compute runtime that exposes

@@ -75,3 +75,52 @@ def test_fused_xpu_polar_gather_at_hermitian_seams(ndim, interpolation):
     actual = _gather_half_triton(spectrum.to("xpu"), points.to("xpu"), ndim, interpolation)
     assert actual is not None
     torch.testing.assert_close(actual.cpu(), exact, atol=4e-5, rtol=5e-6)
+
+
+@pytest.mark.skipif(not getattr(torch, "xpu", None) or not torch.xpu.is_available(),
+                    reason="Intel XPU required")
+@pytest.mark.parametrize("interpolation", ["linear", "cubic"])
+@pytest.mark.parametrize("learn_shifts", [False, True])
+def test_xpu_autograd_projection_pair(monkeypatch, interpolation, learn_shifts):
+    from triton_cryoem import autograd as ag
+
+    gen = torch.Generator().manual_seed(56)
+    v = torch.fft.rfftn(torch.randn(16, 16, 16, generator=gen))
+    y = torch.fft.rfft2(torch.randn(4, 16, 16, generator=gen))
+    r = harness.make_random_so3(4, seed=87)
+    shifts = torch.tensor([[0.25, -1.5], [0.3, 0.8], [-0.65, 0.2], [1.0, 0.0]])
+    ctf = torch.tensor([[12000., 13200., 0.23, 0.019687, 2.7e7, 0.09, 1.5, 5., 0.12]]).repeat(4, 1)
+    weights = torch.tensor([0.0, 0.75, 1.0, 1.25])
+
+    def evaluate(device):
+        a, b, c, w = [t.to(device).detach().requires_grad_() for t in (v, y, ctf, weights)]
+        s = shifts.to(device).detach().requires_grad_(learn_shifts)
+        kw = dict(rotations=r.to(device), shifts=s, ctf_params=c, interpolation=interpolation)
+        p = ag.project_3d_to_2d(a, **kw)
+        g, den = ag.backproject_2d_to_3d(b, particle_weights=w, return_weights=True, **kw)
+        loss = (p - b.detach()).abs().square().mean() + (g - a.detach()).abs().square().mean()
+        params = [a, b, c, w] + ([s] if learn_shifts else [])
+        return p, g, den, *torch.autograd.grad(loss, params)
+
+    ref = evaluate("cpu")
+    # A silent return to the reference implementation would still be numerically correct.
+    monkeypatch.setattr(ag, "_project_torch_ref", Mock(side_effect=AssertionError("reference projection")))
+    monkeypatch.setattr(ag, "_backproject_torch_ref", Mock(side_effect=AssertionError("reference backprojection")))
+    for actual, expected in zip(evaluate("xpu"), ref, strict=True):
+        assert actual.device.type == "xpu"
+        assert (actual.detach().cpu() - expected.detach()).norm() < 1e-5 * expected.detach().norm()
+
+
+@pytest.mark.skipif(not getattr(torch, "xpu", None) or not torch.xpu.is_available(),
+                    reason="Intel XPU required")
+def test_xpu_autograd_fp64_accumulator(monkeypatch):
+    from triton_cryoem import autograd as ag
+
+    y = torch.fft.rfft2(torch.randn(4, 16, 16, generator=torch.Generator().manual_seed(19)))
+    r = harness.make_random_so3(4, seed=20)
+    w = torch.tensor([-0.3, 0.5, 1.1, -1.0])
+    ref = ag.backproject_2d_to_3d(y, r, particle_weights=w, acc_dtype=torch.float64)
+    monkeypatch.setattr(torch.cuda, "device", Mock(side_effect=AssertionError("CUDA context")))
+    g = ag.backproject_2d_to_3d(y.to("xpu"), r.to("xpu"), particle_weights=w.to("xpu"), acc_dtype=torch.float64)
+    assert g.device.type == "xpu"
+    torch.testing.assert_close(g.cpu(), ref, atol=1e-5, rtol=1e-5)
