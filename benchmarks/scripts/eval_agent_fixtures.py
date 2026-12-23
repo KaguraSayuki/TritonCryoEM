@@ -316,6 +316,8 @@ def prepare_fixtures(workdir: Path) -> dict[str, Any]:
         v_wiener = torch.fft.ifftshift(torch.fft.irfftn(num_w / (den_w + 0.05), s=(d8, d8, d8))).numpy()
     t8_wiener_cc = _pearson_cc(v_wiener, gt_vol8)
 
+    # T2 and T3 labels come from the synthetic controls above. The production
+    # diagnostic reports spectral ratios and does not infer sample composition.
     return {
         "shared_files": [
             "leaked_particles.star",
@@ -335,7 +337,7 @@ def prepare_fixtures(workdir: Path) -> dict[str, Any]:
         "t1_gt": {"safe": False, "cross_half_leaks": 2},
         "t2_gt": {
             "n_particles": n2,
-            "micelle_detected": t2_ins["metrics"]["micelle_diagnostic"]["micelle_detected"],
+            "micelle_detected": False,
             "power_35A_over_8A_ref": t2_ins["metrics"]["micelle_diagnostic"]["power_35A_over_8A"],
             "cross_half_leaks": t2_aud["summary"]["cross_half_leaks"],
             "bad_ctf_rows": t2_aud["summary"]["bad_ctf_rows"],
@@ -344,7 +346,7 @@ def prepare_fixtures(workdir: Path) -> dict[str, Any]:
             "n_particles": n3,
             "pixel_size_A": apix2,
             "has_pose_priors": False,
-            "micelle_detected": t3_ins["metrics"]["micelle_diagnostic"]["micelle_detected"],
+            "micelle_detected": True,
             "power_35A_over_8A_ref": t3_ins["metrics"]["micelle_diagnostic"]["power_35A_over_8A"],
         },
         "t4_gt": t4_gt,
