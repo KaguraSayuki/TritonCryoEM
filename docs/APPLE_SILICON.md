@@ -50,6 +50,12 @@ group identical rotations, gather into volume bricks or scatter directly.
 Grouping repeated orientations is useful on a finite pose bank. Use the
 distinct-rotation column below for a workload without that reuse.
 
+For gradients, use `triton_cryoem.autograd.project_3d_to_2d` and
+`triton_cryoem.autograd.backproject_2d_to_3d` with complex64 MPS tensors.
+Both wrappers use the Metal operators above. Learnable shifts keep the phase
+in the PyTorch graph. Metal accumulates in FP32. Use CPU tensors for explicit
+FP64 accumulation.
+
 For the RELION bridge, use `--device mps`. The bridge also selects MPS
 automatically on a supported Mac. Small synthetic STAR jobs cover Class2D,
 ab initio search, global and local refinement, defocus, micelle correction

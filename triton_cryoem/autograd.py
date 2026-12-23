@@ -164,12 +164,24 @@ def _shift_phase_grid(
 ) -> torch.Tensor:
     """Compute shift phase factor ``exp(sign * i * 2*pi*(ky*sr + kx*sc)/D)`` of shape ``[M, D, H]``."""
     h = d // 2 + 1
-    ky = (torch.fft.fftfreq(d, device=shifts.device, dtype=torch.float64) * d).round()
-    kx = torch.arange(h, device=shifts.device, dtype=torch.float64)
-    s64 = shifts.to(torch.float64)
-    angle = (sign * 2.0 * math.pi / float(d)) * (
-        s64[:, 0:1, None] * ky[None, :, None] + s64[:, 1:2, None] * kx[None, None, :]
-    )
+    mps = shifts.device.type == "mps"
+    phase_dtype = torch.float32 if mps else torch.float64
+    ky = (torch.fft.fftfreq(d, device=shifts.device, dtype=phase_dtype) * d).round()
+    kx = torch.arange(h, device=shifts.device, dtype=phase_dtype)
+
+    offsets = shifts.to(phase_dtype)
+    if mps:
+        # MPS has no float64. As in shift_by in operators.metal, reduce
+        # whole-pixel cycles before adding the differentiable residual.
+        offsets = offsets.fmod(d)
+        whole = offsets.round()
+        frac = offsets - whole
+        row = (whole[:, 0:1] * ky).fmod(d) + frac[:, 0:1] * ky
+        col = (whole[:, 1:2] * kx).fmod(d) + frac[:, 1:2] * kx
+    else:
+        row = offsets[:, 0:1] * ky
+        col = offsets[:, 1:2] * kx
+    angle = (sign * 2.0 * math.pi / float(d)) * (row[:, :, None] + col[:, None, :])
     return torch.complex(torch.cos(angle).to(real_dtype), torch.sin(angle).to(real_dtype))
 
 
@@ -390,6 +402,10 @@ def _backproject_torch_ref(
     return num_out, den_out
 
 
+def _metal_param(t: torch.Tensor | None, device: torch.device) -> torch.Tensor | None:
+    return None if t is None else _clean_contiguous(t.to(device=device, dtype=torch.float32))
+
+
 def _gpu_project(
     volume: torch.Tensor,
     rotations: torch.Tensor,
@@ -405,6 +421,16 @@ def _gpu_project(
             _clean_contiguous(rotations.to(torch.float32)),
             fourier_radius_cutoff=r,
             shifts=None if shifts is None else _clean_contiguous(shifts.to(torch.float32)),
+            interpolation=interpolation,
+        )
+    if volume.device.type == "mps" and volume.dtype == torch.complex64:
+        from .metal import project
+
+        return project(
+            _clean_contiguous(volume),
+            _metal_param(rotations, volume.device),
+            fourier_radius_cutoff=r,
+            shifts=_metal_param(shifts, volume.device),
             interpolation=interpolation,
         )
     return _project_torch_ref(volume, rotations, r, shifts=shifts, interpolation=interpolation)
@@ -483,6 +509,21 @@ def _gpu_backproject(
             particle_weights=None if particle_weights is None else _clean_contiguous(particle_weights.to(torch.float32)),
             fourier_radius_cutoff=r,
             shifts=None if shifts is None else _clean_contiguous(shifts.to(torch.float32)),
+            interpolation=interpolation,
+        )
+        return num, (den if return_weights else None)
+    if particles.device.type == "mps" and particles.dtype == torch.complex64:
+        from .metal import mstep_backproject
+
+        if acc_dtype == torch.float64:
+            raise ValueError("Metal backprojection requires FP32 accumulation. Use CPU for FP64.")
+        num, den = mstep_backproject(
+            _clean_contiguous(particles),
+            _metal_param(rotations, particles.device),
+            ctf_params=_metal_param(ctf_params, particles.device),
+            particle_weights=_metal_param(particle_weights, particles.device),
+            fourier_radius_cutoff=r,
+            shifts=_metal_param(shifts, particles.device),
             interpolation=interpolation,
         )
         return num, (den if return_weights else None)
@@ -587,9 +628,9 @@ def project_3d_to_2d(
 ) -> torch.Tensor:
     """Differentiable 3D->2D Fourier central-slice projection ``P(V)``.
 
-    Gradients flow exactly into ``volume`` (via ``triton_mstep_backproject_v2`` or Op-8
-    FP64 ``global_mstep`` on GPU; exact reference on CPU/FP64), as well as ``shifts``
-    and ``ctf_params`` when they require gradients.
+    Gradients flow into ``volume`` through the adjoint backprojector, as well as
+    ``shifts`` and ``ctf_params`` when they require gradients. Metal uses FP32
+    accumulation for complex64 inputs.
     """
     if volume.ndim != 3 or not volume.is_complex():
         raise ValueError("volume must be a 3D complex rFFT half-volume [D, D, D//2+1]")

@@ -187,5 +187,55 @@ class TestMetal(unittest.TestCase):
             ops.project(v, r, interpolation="invalid")
 
 
+@pytest.mark.parametrize("interpolation", ["linear", "cubic"])
+@pytest.mark.parametrize("learn_offsets", [False, True])
+def test_autograd_shifted_projection_pair(monkeypatch, interpolation, learn_offsets):
+    from triton_cryoem import autograd as ag
+
+    v, y, r, c = signals(16, 4, 4, 56)
+    s = torch.tensor([[0.25, -1.5], [0.3, 0.8], [-0.65, 0.2], [1.0, 0.0]])
+    w = torch.tensor([0.0, 0.75, 1.0, 1.25])
+
+    def evaluate(device):
+        a, b, ctf, weights = [t.to(device).detach().requires_grad_() for t in (v, y, c, w)]
+        shift = s.to(device).detach().requires_grad_(learn_offsets)
+        kw = dict(rotations=r.to(device), shifts=shift, ctf_params=ctf, interpolation=interpolation)
+        proj = ag.project_3d_to_2d(a, **kw)
+        back, den = ag.backproject_2d_to_3d(b, particle_weights=weights, return_weights=True, **kw)
+        # A target makes the gradient of the translation phase nontrivial.
+        loss = (proj - b.detach()).abs().square().mean() + (back - a.detach()).abs().square().mean()
+        params = [a, b, ctf, weights] + ([shift] if learn_offsets else [])
+        return (proj, back, den, *torch.autograd.grad(loss, params))
+
+    ref_values = evaluate("cpu")
+    monkeypatch.setattr(ag, "_project_torch_ref", lambda *a, **kw: pytest.fail("expected Metal projection"))
+    monkeypatch.setattr(ag, "_backproject_torch_ref", lambda *a, **kw: pytest.fail("expected Metal backprojection"))
+    for got, ref in zip(evaluate("mps"), ref_values, strict=True):
+        assert got.device.type == "mps"
+        assert (got.detach().cpu() - ref.detach()).norm() < 1e-5 * ref.detach().norm()
+
+
+def test_autograd_metal_accumulation():
+    from triton_cryoem.autograd import backproject_2d_to_3d
+
+    _, y, r, _ = signals(16, 3, 3, 73)
+    w = torch.tensor([-1.0, 0.0, 0.5])
+    ref = backproject_2d_to_3d(y, r, particle_weights=w)
+    got = backproject_2d_to_3d(gpu(y), gpu(r), particle_weights=gpu(w))
+    torch.testing.assert_close(got.cpu(), ref, atol=1e-5, rtol=1e-5)
+    with pytest.raises(ValueError, match="FP32 accumulation"):
+        backproject_2d_to_3d(gpu(y), gpu(r), acc_dtype=torch.float64)
+
+
+def test_autograd_large_differentiable_offsets():
+    from triton_cryoem.autograd import project_3d_to_2d
+
+    v, _, r, _ = signals(192, 3, 3, 95)
+    shifts = torch.tensor([[191.328, -182.63], [-27.3, 176.25], [4781.5, -2171.2]])
+    ref = project_3d_to_2d(v.to(torch.complex128), r.double(), shifts=shifts.double())
+    got = project_3d_to_2d(gpu(v), gpu(r), shifts=gpu(shifts).requires_grad_())
+    assert (got.detach().cpu() - ref).norm() < 1e-5 * ref.norm()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
