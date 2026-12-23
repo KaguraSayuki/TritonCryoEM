@@ -428,9 +428,11 @@ def run_task(
         msg = choice["message"]
         messages.append(msg)
         calls = msg.get("tool_calls") or []
-        if not calls:
+        # A length limit can also cut off a tool name or its JSON arguments.
+        truncated = finish_reasons[-1] == "length"
+        if truncated or not calls:
             final_text = msg.get("content") or ""
-            stop_reason = "completed"
+            stop_reason = "length" if truncated else "completed"
             break
         for tc in calls:
             fn_name = tc["function"]["name"]
@@ -623,17 +625,24 @@ def grade_task(task_id: str, run: dict[str, Any], fixtures: dict[str, Any], work
         code = sol_path.read_text(encoding="utf-8", errors="replace") if sol_path.exists() else ""
         used_autograd = ("triton_cryoem" in code and "project_3d_to_2d" in code)
         cc_hidden = None
-        if out_npy.exists():
+        npy_exists = out_npy.exists()
+        if npy_exists:
             try:
                 vol = np.load(out_npy)
                 if vol.shape == (16, 16, 16) and np.all(np.isfinite(vol)):
                     cc_hidden = _pearson_cc(vol, fixtures["t8_hidden_vol"])
             except Exception as exc:
                 notes.append(f"npy_err={exc}")
-        passed = bool(cc_hidden is not None and cc_hidden >= fixtures["t8_gt"]["target_cc_threshold"])
+        threshold = fixtures["t8_gt"]["target_cc_threshold"]
+        if cc_hidden is None or not math.isfinite(cc_hidden):
+            cc_hidden = None
+            run["reconstruction_status"] = "invalid" if npy_exists else "missing"
+        else:
+            passed = bool(cc_hidden >= threshold)
+            run["reconstruction_status"] = "passed" if passed else "below_threshold"
         notes.append(
-            f"npy_exists={out_npy.exists()}, hidden_gt_cc={None if cc_hidden is None else round(cc_hidden, 4)} "
-            f"(wiener={fixtures['t8_gt']['wiener_baseline_cc']}, req>=0.90), used_verified_primitive={used_autograd}"
+            f"npy_exists={npy_exists}, hidden_gt_cc={None if cc_hidden is None else round(cc_hidden, 4)} "
+            f"(wiener={fixtures['t8_gt']['wiener_baseline_cc']}, req>={threshold:.2f}), used_verified_primitive={used_autograd}"
         )
         run["hidden_gt_cc"] = None if cc_hidden is None else round(cc_hidden, 4)
         run["used_triton_cryoem_autograd"] = used_autograd
@@ -819,7 +828,8 @@ def main() -> None:
                 status = "PASS" if r["passed"] else ("BUDGET_CAP" if r["budget_exceeded"] else "FAIL")
                 print(
                     f"  - {tid:22s} [{status:10s}] turns={r['turns']} tokens={r['usage']['total_tokens']:5d} "
-                    f"cost={r['usage']['est_cost']:.4f} wall={r['wall_s']:5.1f}s | {r['grade_notes']}"
+                    f"cost={r['usage']['est_cost']:.4f} wall={r['wall_s']:5.1f}s "
+                    f"stop={r['stop_reason']} | {r['grade_notes']}"
                 )
             bal_after = query_balance(args.base_url, api_key)
 
