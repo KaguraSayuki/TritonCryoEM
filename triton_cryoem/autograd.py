@@ -193,6 +193,38 @@ def _ctf_grid_2d(
     return out
 
 
+def _fixed_shift_angle(
+    shifts: torch.Tensor, ky: torch.Tensor, kx: torch.Tensor, d: int, real_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Match _shift_phase_v2 on the independent disk, including large offsets."""
+    s = shifts.to(device=ky.device, dtype=torch.float64).fmod(d)
+    dot = (s[:, 0:1] * ky + s[:, 1:2] * kx).fmod(d)
+    return (dot * (2.0 * math.pi / d)).to(real_dtype)
+
+
+def _split_shifts(
+    data: torch.Tensor, shifts: torch.Tensor | None,
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """Return the fixed kernel shifts or the differentiable phase offsets."""
+    if shifts is None:
+        return None, None
+    d = data.shape[-2]
+    if shifts.requires_grad:
+        if shifts.device.type == data.device.type == "mps":
+            # The native MPS phase grid already splits whole and fractional pixels.
+            return None, shifts
+        # Reduce the phase at a detached base point, including when a large
+        # CPU offset is moved to a lower-precision device. The derivative is 1.
+        z = shifts.detach()
+        bounded = z.fmod(d) + (shifts - z)
+        dtype = torch.float32 if data.device.type == "mps" else shifts.dtype
+        return None, bounded.to(device=data.device, dtype=dtype)
+    if data.device.type != "cpu" and data.dtype == torch.complex64 and shifts.dtype == torch.float64:
+        # Both directions need the same FP32 representative, even in FP64 sums.
+        shifts = shifts.fmod(d).to(device=data.device, dtype=torch.float32)
+    return shifts, None
+
+
 @torch.no_grad()
 def _project_torch_ref(
     volume: torch.Tensor,
@@ -263,11 +295,7 @@ def _project_torch_ref(
                     acc = acc + torch.where(valid, val * w, torch.zeros_like(val))
 
     if shifts is not None:
-        s64 = shifts.to(device=volume.device, dtype=torch.float64)
-        phase = (2.0 * math.pi / float(d)) * (
-            s64[:, 0:1] * ky.to(torch.float64)[None, :] + s64[:, 1:2] * ix.to(torch.float64)[None, :]
-        )
-        phase_f = phase.to(real_dtype)
+        phase_f = _fixed_shift_angle(shifts, ky, ix, d, real_dtype)
         acc = acc * torch.complex(torch.cos(phase_f), -torch.sin(phase_f))
 
     dc = (ix == 0) & (ky == 0)
@@ -313,11 +341,7 @@ def _backproject_torch_ref(
         else den_weights[:, iy, ix].to(real_dtype)
     )
     if shifts is not None:
-        s64 = shifts.to(device=particles.device, dtype=torch.float64)
-        phase = (2.0 * math.pi / float(d)) * (
-            s64[:, 0:1] * ky.to(torch.float64)[None, :] + s64[:, 1:2] * ix.to(torch.float64)[None, :]
-        )
-        phase_f = phase.to(real_dtype)
+        phase_f = _fixed_shift_angle(shifts, ky, ix, d, real_dtype)
         src = src * torch.complex(torch.cos(phase_f), torch.sin(phase_f))
 
     beta = torch.where((ix == 0) & (ky == 0), 1.0, 2.0).to(real_dtype)[None, :]
@@ -614,18 +638,17 @@ def project_3d_to_2d(
     if ctf_params is not None and ctf_params.shape != (rotations.shape[0], 9):
         raise ValueError(f"ctf_params must have shape {(rotations.shape[0], 9)}")
 
-    diff_shifts = shifts is not None and shifts.requires_grad
+    fixed_shifts, diff_shifts = _split_shifts(volume, shifts)
     slices = _FourierProjectFn.apply(
         volume,
         rotations,
-        None if diff_shifts else shifts,
+        fixed_shifts,
         r,
         interpolation,
         acc_dtype,
     )
-    if diff_shifts:
-        shifts = shifts.to(device=volume.device)
-        slices = slices * _shift_phase_grid(d, shifts, sign=-1.0, real_dtype=volume.real.dtype)
+    if diff_shifts is not None:
+        slices = slices * _shift_phase_grid(d, diff_shifts, sign=-1.0, real_dtype=volume.real.dtype)
     if ctf_params is not None:
         ctf_params = ctf_params.to(device=volume.device, dtype=volume.real.dtype)
         slices = slices * _ctf_grid_2d(ctf_params, d, r, real_dtype=volume.real.dtype)
@@ -676,15 +699,14 @@ def backproject_2d_to_3d(
         particle_weights = particle_weights.to(device=particles.device, dtype=real_dtype)
         weighted = weighted * particle_weights[:, None, None]
 
-    diff_shifts = shifts is not None and shifts.requires_grad
-    if diff_shifts:
-        shifts = shifts.to(device=particles.device)
-        weighted = weighted * _shift_phase_grid(d, shifts, sign=+1.0, real_dtype=real_dtype)
+    fixed_shifts, diff_shifts = _split_shifts(particles, shifts)
+    if diff_shifts is not None:
+        weighted = weighted * _shift_phase_grid(d, diff_shifts, sign=+1.0, real_dtype=real_dtype)
 
     num = _FourierBackprojectFn.apply(
         weighted,
         rotations,
-        None if diff_shifts else shifts,
+        fixed_shifts,
         r,
         interpolation,
         acc_dtype,

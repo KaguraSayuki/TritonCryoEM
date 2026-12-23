@@ -12,7 +12,10 @@ kernels for the forward pass and the adjoint. When you request
 `acc_dtype=torch.float64`, backprojection uses the PyTorch reference
 on the XPU and requires device support for FP64. The rotation geometry
 and interpolation weights stay in FP32 so that the two directions use
-the same cells. Only the scatter sums use FP64. CPU-resident CTF parameters
+the same cells. Only the scatter sums use FP64. The reference path
+reduces the Fourier phase modulo a full turn before the FP32 cast, as
+the Triton projector does. Learnable shifts keep the derivative of the
+original, continuous phase across box boundaries. CPU-resident CTF parameters
 and particle weights are moved to the input device, and their gradients
 return to the original tensors.
 
@@ -30,7 +33,7 @@ because the package metadata still requests the CUDA/ROCm distribution.
 python -m pip install torch==2.16.0+xpu --index-url https://download.pytorch.org/whl/xpu
 python -m pip install numpy scipy pytest mrcfile pillow
 python -c "import torch, triton; assert torch.xpu.is_available(); print(torch.xpu.get_device_name(), torch.__version__, triton.__version__)"
-python -m pytest -q tests/test_cryoem_operators.py tests/test_xpu_operators.py tests/test_portable_p1.py
+python -m pytest -q tests/test_cryoem_operators.py tests/test_xpu_operators.py tests/test_autograd_periodicity.py tests/test_portable_p1.py
 for d in 64 128 192 256 320; do
     python benchmarks/scripts/benchmark_dispatch.py --device xpu --box "$d" \
         --particles 1024 --poses 64 --repetitions 12
