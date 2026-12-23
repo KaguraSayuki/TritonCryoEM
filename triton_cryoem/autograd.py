@@ -28,7 +28,7 @@ import torch
 
 from ._ab_initio_geometry import evaluate_ctf
 from .cnn_center import ShiftProposalCNN
-from .micelle import AnnularMicelleDeflator, _orthonormalize_small
+from .micelle import AnnularMicelleDeflator
 from .symmetry import is_exact_cubic_lattice_group, symmetrize_halfspace_cubic_exact
 
 _HAS_TRITON = importlib.util.find_spec("triton") is not None
@@ -765,50 +765,17 @@ def build_micelle_basis(
     ctf_batch: torch.Tensor,
     *,
     dtype: torch.dtype | None = None,
+    sqrt_weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Build detached orthonormal Friedel-real micelle bases ``(Q_re, Q_im, ctf_mic)``."""
+    """Build detached orthonormal Friedel-real micelle bases ``(Q_re, Q_im, ctf_mic)``.
+
+    Pass ``sqrt_weights`` (1D ``[K]``/``[K_mic]`` or 2D ``[B, K]``/``[B, K_mic]``)
+    whenever the residual whitening precision differs from the static ``w_al`` used to
+    instantiate ``deflator`` so the orthonormal basis spans ``col(W^(1/2) U)`` under the
+    shared MGS rank contract (exact ``H_inf`` within the retained effective subspace).
+    """
     target_dtype = ctf_batch.dtype if dtype is None else dtype
-    dev = ctf_batch.device
-    if target_dtype == torch.float32 and deflator.scale_mic.device == dev:
-        return deflator.build_batch_basis(ctf_batch.detach())
-    with torch.no_grad():
-        b = len(ctf_batch)
-        ctf_mic = evaluate_ctf(ctf_batch.detach().to(torch.float64).contiguous(), deflator.coords_mic.to(dev), deflator.d0)
-        sc = ctf_mic * deflator.scale_mic.to(device=dev, dtype=torch.float64)[None, :]
-        q_re = torch.zeros((b, deflator.k_mic, deflator.n_shells * 3), dtype=torch.float64, device=dev)
-        q_im = torch.zeros((b, deflator.k_mic, deflator.n_shells * 2), dtype=torch.float64, device=dev)
-        even_modes = deflator.even_modes.to(dev)
-        odd_modes = deflator.odd_modes.to(dev)
-        for s_idx, ids in enumerate(deflator.shell_slices):
-            ids_dev = ids.to(dev)
-            sc_s = sc[:, ids_dev, None]
-            a_re = sc_s * even_modes[ids_dev][None, :, :]
-            a_im = sc_s * odd_modes[ids_dev][None, :, :]
-            # Orthonormalize in FP64 without downcasting when target_dtype is float64.
-            q_re[:, ids_dev, 3 * s_idx : 3 * s_idx + 3] = _orthonormalize_small_dtype(a_re, target_dtype)
-            q_im[:, ids_dev, 2 * s_idx : 2 * s_idx + 2] = _orthonormalize_small_dtype(a_im, target_dtype)
-        return q_re.to(target_dtype), q_im.to(target_dtype), ctf_mic.to(target_dtype)
-
-
-def _orthonormalize_small_dtype(a: torch.Tensor, dtype: torch.dtype, rtol: float = 1e-6) -> torch.Tensor:
-    if dtype == torch.float32:
-        return _orthonormalize_small(a, rtol=rtol)
-    b, _, c = a.shape
-    a64 = a.to(torch.float64)
-    col_norms = torch.linalg.vector_norm(a64, dim=1, keepdim=True)
-    valid_col = col_norms > 0
-    v = torch.where(valid_col, a64 / col_norms.clamp_min(1e-30), torch.zeros_like(a64))
-    q_cols = []
-    max_norm = torch.ones((b, 1), dtype=torch.float64, device=a.device)
-    for j in range(c):
-        col = v[:, :, j]
-        for _ in range(2):
-            for prev in q_cols:
-                col = col - (col * prev).sum(dim=1, keepdim=True) * prev
-        nrm = torch.linalg.vector_norm(col, dim=1, keepdim=True)
-        keep = valid_col[:, 0, j : j + 1] & (nrm > (rtol * max_norm))
-        q_cols.append(torch.where(keep, col / nrm.clamp_min(1e-30), torch.zeros_like(col)))
-    return torch.stack(q_cols, dim=-1).to(dtype)
+    return deflator.build_batch_basis(ctf_batch.detach(), sqrt_weights=sqrt_weights, dtype=target_dtype)
 
 
 def micelle_deflate_residual(
@@ -817,11 +784,19 @@ def micelle_deflate_residual(
     ctf_batch: torch.Tensor,
     *,
     basis: tuple[torch.Tensor, torch.Tensor] | None = None,
+    sqrt_weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Apply differentiable orthogonal micelle deflation ``Pi_n z = z - Q_n (Q_n^T z)``.
 
-    ``whitened_residual`` has shape ``[B, K]`` (complex, already multiplied by ``sqrt(w_al)``)
-    aligned with the frequency coordinates used to construct ``deflator``.
+    ``whitened_residual`` has shape ``[B, K]`` (complex, already multiplied by ``sqrt(w)``)
+    aligned with the frequency coordinates used to construct ``deflator``. Pass
+    ``sqrt_weights`` (1D ``[K]``/``[K_mic]`` or 2D ``[B, K]``/``[B, K_mic]``) if
+    ``whitened_residual`` was whitened with weights different from ``deflator.scale_mic``.
+    A precomputed ``basis`` must match ``whitened_residual.real.dtype`` and is validated
+    against the reference basis built at that target precision. When shells reach Nyquist
+    on even boxes, self-conjugate bins always remain real; non-self-conjugate ``kx=D/2``
+    conjugate pairing is preserved whenever the effective scalar ``ctf * sqrt_w`` is
+    conjugate-symmetric on ``kx=D/2``.
     """
     if whitened_residual.ndim != 2 or not whitened_residual.is_complex():
         raise ValueError("whitened_residual must be a complex [B, K] tensor")
@@ -830,10 +805,24 @@ def micelle_deflate_residual(
     dev = whitened_residual.device
     real_dtype = whitened_residual.real.dtype
     if basis is None:
-        q_re, q_im, _ = build_micelle_basis(deflator, ctf_batch.to(dev), dtype=real_dtype)
+        q_re, q_im, _ = build_micelle_basis(
+            deflator, ctf_batch.to(dev), dtype=real_dtype, sqrt_weights=sqrt_weights
+        )
     else:
-        q_re = basis[0].detach().to(device=dev, dtype=real_dtype)
-        q_im = basis[1].detach().to(device=dev, dtype=real_dtype)
+        if not (isinstance(basis, (tuple, list)) and len(basis) == 2):
+            raise ValueError("basis must be a (Q_re, Q_im) tuple")
+        raw_re, raw_im = basis[0], basis[1]
+        if raw_re.dtype != real_dtype or raw_im.dtype != real_dtype:
+            raise ValueError(
+                f"Precomputed micelle basis dtype {(raw_re.dtype, raw_im.dtype)} must match "
+                f"whitened_residual real dtype {real_dtype}; rebuild via "
+                f"build_micelle_basis(deflator, ctf_batch, dtype={real_dtype}, sqrt_weights=sqrt_weights)."
+            )
+        deflator.validate_precomputed_basis(
+            raw_re, raw_im, ctf_batch, sqrt_weights=sqrt_weights, ref_dtype=real_dtype
+        )
+        q_re = raw_re.detach().to(device=dev, dtype=real_dtype)
+        q_im = raw_im.detach().to(device=dev, dtype=real_dtype)
 
     mic_idx = deflator.mic_idx.to(dev)
     z_mic = whitened_residual.index_select(1, mic_idx)
@@ -853,9 +842,33 @@ def micelle_deflated_loss(
     basis: tuple[torch.Tensor, torch.Tensor] | None = None,
     reduction: Literal["mean", "sum", "none"] = "mean",
 ) -> torch.Tensor:
-    """Differentiable micelle-invariant quadratic loss ``||Pi_n L_n (pred - obs)||_2^2``."""
-    z = (pred_compact - obs_compact) * sqrt_weights[None, :]
-    z_def = micelle_deflate_residual(z, deflator, ctf_batch, basis=basis)
+    """Differentiable micelle-invariant quadratic loss ``||Pi_n W^(1/2) (pred - obs)||_2^2``.
+
+    Accepts full-disk ``sqrt_weights`` of shape ``[K]`` or ``[B, K]`` only (rejecting
+    annulus-only ``[K_mic]``/``[B, K_mic]`` when ``K_mic < K``) and ensures the deflation
+    subspace ``col(W^(1/2) U)`` matches ``sqrt_weights`` under the target-dtype MGS
+    numerical rank contract (exact ``H_inf`` within the retained effective subspace).
+    """
+    if sqrt_weights.ndim == 1:
+        if sqrt_weights.shape[0] != pred_compact.shape[1]:
+            raise ValueError(
+                f"1D sqrt_weights length {sqrt_weights.shape[0]} != residual width {pred_compact.shape[1]}"
+            )
+        sw = sqrt_weights.to(device=pred_compact.device, dtype=pred_compact.real.dtype)[None, :]
+    elif sqrt_weights.ndim == 2:
+        if tuple(sqrt_weights.shape) != tuple(pred_compact.shape):
+            raise ValueError(
+                f"2D sqrt_weights shape {tuple(sqrt_weights.shape)} != residual shape {tuple(pred_compact.shape)}"
+            )
+        sw = sqrt_weights.to(device=pred_compact.device, dtype=pred_compact.real.dtype)
+    else:
+        raise ValueError(f"sqrt_weights must be 1D [K] or 2D [B, K], got shape {tuple(sqrt_weights.shape)}")
+    if not bool(torch.isfinite(sw).all()) or bool((sw < 0).any()):
+        raise ValueError("sqrt_weights must be finite and nonnegative")
+    z = (pred_compact - obs_compact) * sw
+    z_def = micelle_deflate_residual(
+        z, deflator, ctf_batch, basis=basis, sqrt_weights=sqrt_weights
+    )
     per_particle = z_def.real.square().sum(dim=-1) + z_def.imag.square().sum(dim=-1)
     if reduction == "none":
         return per_particle

@@ -79,6 +79,11 @@ def build_annular_nuisance_projector(
 ) -> AnnularProjector:
     """Build Friedel-preserving real-linear orthogonal projector `Pi = I - Q Q^T` per annulus.
 
+    For `basis=None`, columns are pre-screened against `max(1e-30, rtol * ||sqrt(precision) *
+    max_r |radial| ||_2)` (scale-invariant above `1e-30`) prior to SVD truncation. For a custom
+    `basis`, columns are pre-screened against `max(1e-30, rtol * max(norms), 1e-15 *
+    ||sqrt(precision)||_2)` (precision-scale-invariant for unit-scale basis noise).
+
     Note: Pass `active_annuli` to restrict deflation strictly to low-frequency micelle shells
     (e.g. `d in [16 A, 45 A]`, where `2*pi*|Delta s|/d < 1` so the first-order tangent model holds
     without removing high-resolution transmembrane helix degrees of freedom!).
@@ -96,6 +101,11 @@ def build_annular_nuisance_projector(
     if not np.isfinite(k).all() or not 0 <= rtol < 1:
         raise ValueError("Invalid coordinates or rank tolerance")
 
+    fixed = np.all(k == 0, axis=1) if self_conjugate is None else np.asarray(self_conjugate, dtype=bool)
+    if fixed.shape != (size,):
+        raise ValueError("self_conjugate must have shape [K]")
+
+    radial_ref = None
     if basis is None:
         c = np.ones(size, dtype=np.float64) if ctf is None else np.asarray(ctf, dtype=np.float64)
         radial_arr = np.ones((size, 1), dtype=np.float64) if radial is None else np.asarray(radial, dtype=np.float64)
@@ -106,13 +116,15 @@ def build_annular_nuisance_projector(
         xn, yn = x / rmax, y / rmax
         # Friedel-respecting modes: even modes purely real, odd dipole tangent modes purely imaginary!
         modes = np.stack((np.ones(size), 1j * xn, 1j * yn, xn * xn - yn * yn, 2.0 * xn * yn), axis=1)
+        if np.any(fixed):
+            modes[fixed, 1:3] = 0.0
         basis = (c[:, None, None] * modes[:, :, None] * radial_arr[:, None, :]).reshape(size, -1)
+        radial_ref = np.max(np.abs(radial_arr), axis=1)
 
     u = np.asarray(basis, dtype=np.complex128)
     if u.ndim != 2 or u.shape[0] != size or not np.isfinite(u).all():
         raise ValueError("basis must be finite [K, p]")
-    fixed = np.all(k == 0, axis=1) if self_conjugate is None else np.asarray(self_conjugate, dtype=bool)
-    if fixed.shape != (size,) or np.any(u[fixed].imag != 0):
+    if np.any(u[fixed].imag != 0):
         raise ValueError("Self-conjugate bins require real basis values")
 
     scale = np.sqrt(d)
@@ -125,7 +137,15 @@ def build_annular_nuisance_projector(
         a = scale[ids, None] * u[ids]
         a = np.concatenate((a.real, a.imag), axis=0)
         norms = np.linalg.norm(a, axis=0)
-        a = a[:, norms > 0] / norms[norms > 0]
+        if radial_ref is not None:
+            ref_scale = float(np.linalg.norm(scale[ids] * radial_ref[ids]))
+            col_thresh = max(1e-30, rtol * ref_scale)
+        else:
+            max_norm = float(np.max(norms)) if norms.size else 0.0
+            scale_norm = float(np.linalg.norm(scale[ids]))
+            col_thresh = max(1e-30, rtol * max_norm, 1e-15 * scale_norm)
+        keep_cols = norms > col_thresh
+        a = a[:, keep_cols] / norms[keep_cols]
         if a.shape[1] == 0:
             q = np.empty((2 * len(ids), 0), dtype=np.float64)
         else:

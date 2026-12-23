@@ -109,3 +109,57 @@ def test_annular_nuisance_projector_idempotence_self_adjointness_and_annihilatio
     rem_e = proj.removed_energy(u)
     def_e = np.sum(np.abs(pu) ** 2)
     np.testing.assert_allclose(tot_e - rem_e, def_e, rtol=1e-12, atol=1e-12)
+
+
+def test_annular_projector_ctf_zero_guard_and_nyquist_self_conjugate():
+    rng = np.random.default_rng(123)
+    d = 16
+    kxs, kys = [], []
+    for ky in range(-d // 2, d // 2):
+        for kx in range(0, d // 2 + 1):
+            if (kx > 0 or ky >= 0 or ky == -d // 2) and (kx * kx + ky * ky <= (d // 2) ** 2):
+                kxs.append(kx)
+                kys.append(ky)
+    kxy = np.column_stack([kxs, kys]).astype(np.float64)
+    rad = np.rint(np.hypot(kxy[:, 0], kxy[:, 1])).astype(np.int64)
+    precision = rng.uniform(0.5, 4.0, size=len(kxy))
+    self_conj = ((kxy[:, 0] == 0) | (kxy[:, 0] == d // 2)) & ((kxy[:, 1] == 0) | (np.abs(kxy[:, 1]) == d // 2))
+
+    # 1. Near-zero CTF on shell 3 (roundoff ~1e-16) must drop to rank 0 across weight scales.
+    ctf = np.ones(len(kxy), dtype=np.float64)
+    ctf[rad == 3] = 1e-16 * rng.normal(size=int(np.sum(rad == 3)))
+    for w_scale in (1e-12, 1.0, 1e12):
+        proj = build_annular_nuisance_projector(
+            kxy, rad, precision * w_scale, ctf=ctf, active_annuli={3, d // 2}, self_conjugate=self_conj
+        )
+        ranks = dict(proj.ranks)
+        assert ranks[3] == 0, f"Expected rank 0 on CTF-zero shell at scale {w_scale}, got {ranks[3]}"
+        assert ranks[d // 2] > 0
+
+    # 2. Custom basis: pure 1e-16 noise must stay rank 0 even when precision is scaled by 1e4/1e12,
+    #    while legitimate unit-scale basis stays active across scales.
+    noise_basis = np.zeros((len(kxy), 2), dtype=np.complex128)
+    noise_basis[rad == 3, 0] = 1e-16 * rng.normal(size=int(np.sum(rad == 3)))
+    noise_basis[rad == 3, 1] = 1e-16 * rng.normal(size=int(np.sum(rad == 3)))
+    live_basis = np.zeros((len(kxy), 2), dtype=np.complex128)
+    live_basis[rad == 3, 0] = 1.0
+    live_basis[rad == 3, 1] = (kxy[rad == 3, 0] ** 2 - kxy[rad == 3, 1] ** 2) / 9.0
+    for w_scale in (1e-12, 1.0, 1e4, 1e12):
+        p_noise = build_annular_nuisance_projector(
+            kxy, rad, precision * w_scale, basis=noise_basis, active_annuli={3}, self_conjugate=self_conj
+        )
+        assert dict(p_noise.ranks)[3] == 0
+        p_live = build_annular_nuisance_projector(
+            kxy, rad, precision * w_scale, basis=live_basis, active_annuli={3}, self_conjugate=self_conj
+        )
+        assert dict(p_live.ranks)[3] == 2
+
+    # 3. Nyquist self-conjugate bins on shell d//2 exist and stay purely real after projection.
+    assert np.any(self_conj & (rad == d // 2))
+    proj = build_annular_nuisance_projector(
+        kxy, rad, precision, ctf=ctf, active_annuli={3, d // 2}, self_conjugate=self_conj
+    )
+    probe = rng.normal(size=len(kxy)) + 1j * rng.normal(size=len(kxy))
+    probe[self_conj] = probe[self_conj].real
+    out = proj.whiten(probe)
+    np.testing.assert_allclose(out[self_conj].imag, 0.0, atol=1e-14)
