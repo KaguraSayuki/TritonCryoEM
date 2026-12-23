@@ -20,7 +20,7 @@ Scientific fairness design (zero tool-private grading tricks):
     Guinier sharpening B-factor and writes `sharpened_t6.mrc`, independently verified on disk.
   - T7 (`autograd_adjoint`): Differentiable 3D->2D Fourier central-slice forward/adjoint pair;
     independently re-executed on disk for non-trivial adjointness `< 1e-6` + FD gradcheck `< 1e-3`.
-  - T8 (`missing_cone_3d`): Blind 65-deg top-view missing-cone 3D inverse problem (`cone_obs.pt`);
+  - T8 (`missing_cone_3d`): Blind 75-deg top-view missing-cone 3D inverse problem (`cone_obs.pt`);
     agent writes `recon_t8.npy`, graded against a HIDDEN ground-truth 3D volume (`CC >= 0.90`).
 
 Budget guardrails:
@@ -712,7 +712,8 @@ def _all_tasks() -> list[tuple[str, str]]:
             "Solve a blind 75-degree top-view missing-cone 3D cryo-EM reconstruction from `cone_obs.pt` in the current workspace. "
             "`cone_obs.pt` contains `D=16`, `N=64`, `fourier_radius_cutoff=7`, `rotations [64,3,3]`, `shifts [64,2]`, "
             "`ctf_params [64,9]`, `ctf_2d [64,16,9]`, and noisy 2D Fourier slices `obs_rfft2 [64,16,9]` generated from a positive "
-            "real-space 3D volume `v_real` via `V = rfftn(fftshift(v_real))`, central-slice trilinear interpolation at `R^T [kx,ky,0]^T`, "
+            "real-space 3D volume `v_real` via `V = rfftn(fftshift(v_real))`, central-slice trilinear interpolation at "
+            "`R @ [kx, ky, 0]^T` with `R = rotations[i]` for view `i`, "
             "shift phase `exp(-2*pi*i*(ky*sy + kx*sx)/D)`, and `ctf_2d`. Write and execute `solution_t8.py` to reconstruct the 3D "
             "real-space volume (e.g. differentiable Parseval L2 data term + positivity and 3D TV regularization via L-BFGS/Adam) "
             "and save the `[16, 16, 16]` float32 array to `recon_t8.npy`. "
