@@ -10,7 +10,11 @@ For complex64 XPU tensors, `triton_cryoem.autograd.project_3d_to_2d`
 and `triton_cryoem.autograd.backproject_2d_to_3d` use the same Triton
 kernels for the forward pass and the adjoint. When you request
 `acc_dtype=torch.float64`, backprojection uses the PyTorch reference
-on the XPU and requires device support for FP64.
+on the XPU and requires device support for FP64. The rotation geometry
+and interpolation weights stay in FP32 so that the two directions use
+the same cells. Only the scatter sums use FP64. CPU-resident CTF parameters
+and particle weights are moved to the input device, and their gradients
+return to the original tensors.
 
 ## Run from a source checkout on Linux
 
