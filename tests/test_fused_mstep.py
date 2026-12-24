@@ -42,7 +42,8 @@ def test_factorized_phase_axes_are_box_periodic(dtype):
     # remainders. Round the inputs to the requested dtype before the oracle.
     d, width = 18, 9
     shifts = torch.tensor(
-        [[2.0**40, -(2.0**60)], [-(2.0**40) - .125, 2.0**35 + .5], [.25, -1.5]],
+        [[2.0**120, -(2.0**120)], [2.0**40, -(2.0**60)],
+         [-(2.0**40) - .125, 2.0**35 + .5], [.25, -1.5]],
         dtype=dtype,
     )
     k = torch.arange(width, dtype=torch.float64)
@@ -50,6 +51,14 @@ def test_factorized_phase_axes_are_box_periodic(dtype):
     expected = torch.stack((angle.cos(), angle.sin()), dim=-1)
     actual = _mstep._axes(shifts.cuda(), d, width)
     torch.testing.assert_close(actual.cpu(), expected, rtol=2e-13, atol=2e-13)
+
+
+def test_factorized_phase_axes_reduce_whole_turns():
+    # The shift fits within the box, but shift*k is exactly 1920 periods.
+    shifts = torch.tensor([[3840., -3840.]], device="cuda", dtype=torch.float64)
+    value = _mstep._axes(shifts, 4096, 2049)[0, :, 2048]
+    expected = torch.tensor([[1., 0.], [1., 0.]], dtype=torch.float64)
+    torch.testing.assert_close(value.cpu(), expected, rtol=0, atol=2e-13)
 
 
 def test_split_global_and_hermitian_accumulation():
