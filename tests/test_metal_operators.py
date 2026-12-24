@@ -187,5 +187,132 @@ class TestMetal(unittest.TestCase):
             ops.project(v, r, interpolation="invalid")
 
 
+@pytest.mark.parametrize("interpolation", ["linear", "cubic"])
+@pytest.mark.parametrize("learn_offsets", [False, True])
+def test_autograd_shifted_projection_pair(monkeypatch, interpolation, learn_offsets):
+    from triton_cryoem import autograd as ag
+
+    v, y, r, c = signals(16, 4, 4, 56)
+    s = torch.tensor([[0.25, -1.5], [0.3, 0.8], [-0.65, 0.2], [1.0, 0.0]])
+    w = torch.tensor([0.0, 0.75, 1.0, 1.25])
+
+    def evaluate(device):
+        a, b, ctf, weights = [t.to(device).detach().requires_grad_() for t in (v, y, c, w)]
+        shift = s.to(device).detach().requires_grad_(learn_offsets)
+        kw = dict(rotations=r.to(device), shifts=shift, ctf_params=ctf, interpolation=interpolation)
+        proj = ag.project_3d_to_2d(a, **kw)
+        back, den = ag.backproject_2d_to_3d(b, particle_weights=weights, return_weights=True, **kw)
+        # A target makes the gradient of the translation phase nontrivial.
+        loss = (proj - b.detach()).abs().square().mean() + (back - a.detach()).abs().square().mean()
+        params = [a, b, ctf, weights] + ([shift] if learn_offsets else [])
+        return (proj, back, den, *torch.autograd.grad(loss, params))
+
+    ref_values = evaluate("cpu")
+    monkeypatch.setattr(ag, "_project_torch_ref", lambda *a, **kw: pytest.fail("expected Metal projection"))
+    monkeypatch.setattr(ag, "_backproject_torch_ref", lambda *a, **kw: pytest.fail("expected Metal backprojection"))
+    for got, ref in zip(evaluate("mps"), ref_values, strict=True):
+        assert got.device.type == "mps"
+        assert (got.detach().cpu() - ref.detach()).norm() < 1e-5 * ref.detach().norm()
+
+
+def test_autograd_metal_accumulation():
+    from triton_cryoem.autograd import backproject_2d_to_3d, project_3d_to_2d
+
+    v, y, r, _ = signals(16, 3, 3, 73)
+    w = torch.tensor([-1.0, 0.0, 0.5])
+    ref = backproject_2d_to_3d(y, r, particle_weights=w)
+    got = backproject_2d_to_3d(gpu(y), gpu(r), particle_weights=gpu(w))
+    torch.testing.assert_close(got.cpu(), ref, atol=1e-5, rtol=1e-5)
+    with pytest.raises(ValueError, match="FP32 accumulation"):
+        backproject_2d_to_3d(gpu(y), gpu(r), acc_dtype=torch.float64)
+    with pytest.raises(ValueError, match="FP32 accumulation"):
+        project_3d_to_2d(gpu(v).requires_grad_(), gpu(r), acc_dtype=torch.float64)
+
+
+def test_autograd_large_differentiable_offsets():
+    from triton_cryoem.autograd import project_3d_to_2d
+
+    v, _, r, _ = signals(192, 3, 3, 95)
+    shifts = torch.tensor([[191.328, -182.63], [-27.3, 176.25], [4781.5, -2171.2]])
+    ref = project_3d_to_2d(v.to(torch.complex128), r.double(), shifts=shifts.double())
+    got = project_3d_to_2d(gpu(v), gpu(r), shifts=gpu(shifts).requires_grad_())
+    assert (got.detach().cpu() - ref).norm() < 1e-5 * ref.norm()
+
+
+def test_mps_shift_cycles_large_integer_product():
+    from triton_cryoem.autograd import _mps_shift_product
+
+    # Check the offending frequencies without allocating an 8192-square image.
+    offsets = torch.tensor([[8191.], [-8191.]])
+    freq = torch.tensor([4093., -4093.])
+    shifts = gpu(offsets).requires_grad_()
+    got = _mps_shift_product(shifts, gpu(freq), 8192)
+    expected = (offsets.double() * freq.double()).fmod(8192)
+    torch.testing.assert_close(got.cpu(), expected.float(), rtol=0, atol=0)
+    got[:, 0].sum().backward()
+    torch.testing.assert_close(shifts.grad.cpu(), torch.full_like(offsets, 4093.), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_mps_shift_analytic_gradient(sign):
+    from triton_cryoem import autograd as ag
+
+    d = 32
+    offsets = torch.tensor([[0., 0.], [d, -d], [-d, d], [0.5, -0.5], [-0.5, 0.5],
+                            [1.5, -1.5], [-1.5, 1.5], [4781.5, -2171.2],
+                            [1048576.25, -1048576.375]], dtype=torch.float32)
+    shifts = gpu(offsets).requires_grad_()
+    gen = torch.Generator().manual_seed(721)
+    x, y = (torch.fft.rfft2(torch.randn(len(offsets), d, d, generator=gen)) for _ in range(2))
+    phi = ag._shift_phase_grid(d, shifts, sign=sign, real_dtype=torch.float32)
+    ag.parseval_real_inner_2d(gpu(y), gpu(x) * phi).backward()
+
+    # Independent FP64 value and analytic derivative at the same FP32 inputs.
+    sr, sc = offsets.double().unbind(-1)
+    ky = torch.fft.fftfreq(d, dtype=torch.float64)[:, None] * d
+    kx = torch.arange(d // 2 + 1, dtype=torch.float64)[None, :]
+    alpha = sign * 2 * math.pi / d
+    angle = alpha * (sr[:, None, None] * ky + sc[:, None, None] * kx)
+    ref = torch.exp(1j * angle)
+    m = ag.parseval_multiplicity(d, dtype=torch.float64)
+    scale = -alpha * m * (y.cdouble().conj() * x.cdouble() * ref).imag
+    grad = torch.stack([(scale * k).sum((-2, -1)) for k in (ky, kx)], dim=1)
+    assert (phi.detach().cpu() - ref).abs().max() < 2e-6
+    error = (shifts.grad.cpu() - grad).norm(dim=1) / grad.norm(dim=1)
+    assert error.max() < 1e-5
+
+
+@pytest.mark.parametrize("kx,value,expected", [(1, 1, 3 - 2 * math.sqrt(2)), (1, 1j, 0), (0, 1, 1)])
+def test_metal_scatter_to_dc(kx, value, expected):
+    a = math.sqrt(0.5)
+    r = torch.tensor([[[a, -a, 0.], [a, a, 0.], [0., 0., 1.]]])
+    y = torch.zeros(1, 8, 5, dtype=torch.complex64)
+    y[0, 0, kx] = value
+    # The scatter kernel folds the two Friedel contributions at DC.
+    num, _ = ops.mstep_backproject(gpu(y), gpu(r), shifts=gpu(torch.zeros(1, 2)),
+                                   particle_weights=gpu(torch.ones(1)), mode="scatter")
+    dc = num.cpu()[0, 0, 0].item()
+    assert dc.real == pytest.approx(expected, abs=1e-7)
+    assert dc.imag == 0
+
+
+@pytest.mark.parametrize("interpolation", ["linear", "cubic"])
+def test_metal_nonhermitian_vjp(interpolation):
+    from triton_cryoem import autograd as ag
+
+    v, y, r, _ = signals(16, 4, 4, 87)
+    x = gpu(v).requires_grad_()
+    g = torch.randn(y.shape, dtype=torch.complex64, generator=torch.Generator().manual_seed(238))
+    assert not torch.equal(g, ag.hermitian_project_2d(g))
+    proj = ag.project_3d_to_2d(x, gpu(r), interpolation=interpolation)
+    grad, = torch.autograd.grad(proj, x, gpu(g))
+
+    # A general Euclidean seed must first be projected onto H2.
+    m = ag.parseval_multiplicity(16, dtype=torch.float64)
+    dual = ag.hermitian_project_2d(g.cdouble() / m)
+    expected = m * ag.backproject_2d_to_3d(dual, r.double(), interpolation=interpolation)
+    assert h.rel_l2_error(grad.cpu(), expected) < 1e-5
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

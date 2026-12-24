@@ -9,6 +9,7 @@ and CPU without external benchmark imports.
 from __future__ import annotations
 
 import math
+import weakref
 
 import numpy as np
 import torch
@@ -88,12 +89,33 @@ def diagnose_micelle_spectrum(
     }
 
 
-def _orthonormalize_small(a: torch.Tensor, rtol: float = 1e-6) -> torch.Tensor:
-    """Two-pass Modified Gram-Schmidt for ``[B, M, C]`` (C <= 3) in FP64 without SVD."""
+def _orthonormalize_small(
+    a: torch.Tensor,
+    rtol: float = 1e-6,
+    *,
+    ref_norm: torch.Tensor | None = None,
+    atol: float = 1e-12,
+    out_dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Two-pass Modified Gram-Schmidt for ``[B, M, C]`` (C <= 3) in FP64 without SVD.
+
+    Columns whose unnormalized norm falls below ``max(1e-30, rtol * ref_norm)`` (or
+    ``max(atol, rtol * block_max)`` when ``ref_norm`` is omitted) are dropped *before*
+    normalization using a strict ``>`` check so near-zero CTF crossings cannot amplify
+    roundoff noise into spurious unit-norm basis vectors. Scale invariance holds above
+    the ``1e-30`` underflow floor; note that two-pass MGS rank truncation can differ
+    from SVD truncation near the ``rtol`` boundary.
+    """
     b, _, c = a.shape
     a64 = a.to(torch.float64)
     col_norms = torch.linalg.vector_norm(a64, dim=1, keepdim=True)
-    valid_col = col_norms > 0
+    if ref_norm is not None:
+        ref64 = ref_norm.to(device=a.device, dtype=torch.float64).reshape(b, 1, 1)
+        zero_thresh = (ref64 * float(rtol)).clamp_min(1e-30)
+    else:
+        block_max = col_norms.amax(dim=-1, keepdim=True)
+        zero_thresh = (block_max * float(rtol)).clamp_min(float(atol))
+    valid_col = col_norms > zero_thresh
     v = torch.where(valid_col, a64 / col_norms.clamp_min(1e-30), torch.zeros_like(a64))
     q_cols = []
     max_norm = torch.ones((b, 1), dtype=torch.float64, device=a.device)
@@ -104,9 +126,9 @@ def _orthonormalize_small(a: torch.Tensor, rtol: float = 1e-6) -> torch.Tensor:
                 proj = (col * prev).sum(dim=1, keepdim=True)
                 col = col - proj * prev
         nrm = torch.linalg.vector_norm(col, dim=1, keepdim=True)
-        keep = valid_col[:, 0, j : j + 1] & (nrm > (rtol * max_norm))
+        keep = valid_col[:, 0, j : j + 1] & (nrm > (float(rtol) * max_norm))
         q_cols.append(torch.where(keep, col / nrm.clamp_min(1e-30), torch.zeros_like(col)))
-    return torch.stack(q_cols, dim=-1).to(torch.float32)
+    return torch.stack(q_cols, dim=-1).to(out_dtype)
 
 
 class AnnularMicelleDeflator:
@@ -147,7 +169,9 @@ class AnnularMicelleDeflator:
         self.coordinate_scale = float(coordinate_scale)
         self.r_lo = max(2, int(round(self.fov / hi_A)))
         self.r_hi = int(round(self.fov / lo_A))
+        self._validated_basis_cache: list[tuple] = []
 
+        self.k_al = int(w_al.numel())
         sh_al = torch.sqrt(kx_al.float().square() + ky_al.float().square()).round().long()
         mic_mask = (sh_al >= self.r_lo) & (sh_al <= self.r_hi) & (w_al > 0)
         self.mic_idx = torch.nonzero(mic_mask, as_tuple=False).squeeze(1).contiguous()
@@ -171,6 +195,28 @@ class AnnularMicelleDeflator:
         u, v = x / rmax, y / rmax
         self.even_modes = torch.stack((torch.ones_like(u), u * u - v * v, 2.0 * u * v), dim=-1)
         self.odd_modes = torch.stack((u, v), dim=-1)
+        if self.d0 % 2 == 0:
+            half = self.d0 // 2
+            nyq_x = self.kx_mic == half
+            nyq_y = self.ky_mic.abs() == half
+            self.self_conjugate_mic = (
+                ((self.kx_mic == 0) | nyq_x) & ((self.ky_mic == 0) | nyq_y)
+            ).contiguous()
+            # Discrete 2D rFFT Nyquist parity: sin(pi*x) == 0 on kx = D/2 and sin(pi*y) == 0 on |ky| = D/2.
+            nyq_x_w = nyq_x.to(wide)
+            nyq_y_w = nyq_y.to(wide)
+            if bool(nyq_x_w.any()) or bool(nyq_y_w.any()):
+                zeros_1d = torch.zeros_like(u)
+                even2 = torch.where(nyq_x_w | nyq_y_w, zeros_1d, self.even_modes[:, 2])
+                odd0 = torch.where(nyq_x_w, zeros_1d, self.odd_modes[:, 0])
+                odd1 = torch.where(nyq_y_w, zeros_1d, self.odd_modes[:, 1])
+                self.even_modes = torch.stack((self.even_modes[:, 0], self.even_modes[:, 1], even2), dim=-1)
+                self.odd_modes = torch.stack((odd0, odd1), dim=-1)
+        else:
+            self.self_conjugate_mic = ((self.kx_mic == 0) & (self.ky_mic == 0)).contiguous()
+        if bool(self.self_conjugate_mic.any()):
+            sc_wide = self.self_conjugate_mic.to(wide)
+            self.odd_modes = torch.where(sc_wide[:, None], torch.zeros_like(self.odd_modes), self.odd_modes)
 
         sh_mic = sh_al.index_select(0, self.mic_idx).to(wide)
         self.shell_slices: list[torch.Tensor] = []
@@ -193,21 +239,196 @@ class AnnularMicelleDeflator:
         hi = lo + d_mic
         self.v_mic = torch.fft.ifftshift(v_shift[lo:hi, lo:hi, :h_mic], dim=(0, 1)).contiguous()
 
+    def _resolve_scale_mic(
+        self,
+        batch_size: int,
+        sqrt_weights: torch.Tensor | None,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Return ``[B, K_mic]`` positive whitening scale ``sqrt(w)`` on ``device``/``dtype``."""
+        if sqrt_weights is None:
+            return self.scale_mic.to(device=device, dtype=dtype)[None, :].expand(batch_size, self.k_mic)
+        sw = sqrt_weights.detach()
+        if sw.ndim == 1:
+            if sw.shape[0] == self.k_al:
+                sw_mic = sw.index_select(0, self.mic_idx.to(sw.device))[None, :]
+            elif sw.shape[0] == self.k_mic:
+                sw_mic = sw[None, :]
+            else:
+                raise ValueError(
+                    f"sqrt_weights length {sw.shape[0]} does not match deflator k_al={self.k_al} or k_mic={self.k_mic}"
+                )
+            sw_mic = sw_mic.expand(batch_size, self.k_mic)
+        elif sw.ndim == 2:
+            if sw.shape[0] != batch_size:
+                raise ValueError(f"sqrt_weights batch size {sw.shape[0]} != ctf_batch size {batch_size}")
+            if sw.shape[1] == self.k_al:
+                sw_mic = sw.index_select(1, self.mic_idx.to(sw.device))
+            elif sw.shape[1] == self.k_mic:
+                sw_mic = sw
+            else:
+                raise ValueError(
+                    f"sqrt_weights width {sw.shape[1]} does not match deflator k_al={self.k_al} or k_mic={self.k_mic}"
+                )
+        else:
+            raise ValueError(f"sqrt_weights must be 1D [K] or 2D [B, K], got shape {tuple(sw.shape)}")
+        sw_out = sw_mic.to(device=device, dtype=dtype)
+        if not bool(torch.isfinite(sw_out).all()) or bool((sw_out < 0).any()):
+            raise ValueError("sqrt_weights must be finite and nonnegative")
+        return sw_out
+
     @torch.no_grad()
-    def build_batch_basis(self, ctf_batch: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return ``(Q_re [B, K_mic, 3*S], Q_im [B, K_mic, 2*S], ctf_mic [B, K_mic])``."""
+    def build_batch_basis(
+        self,
+        ctf_batch: torch.Tensor,
+        *,
+        sqrt_weights: torch.Tensor | None = None,
+        dtype: torch.dtype = torch.float32,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return ``(Q_re [B, K_mic, 3*S], Q_im [B, K_mic, 2*S], ctf_mic [B, K_mic])``.
+
+        Accepts optional ``sqrt_weights`` of shape ``[K]``, ``[K_mic]``, ``[B, K]``, or
+        ``[B, K_mic]``. Uses ``rtol=1e-12`` for ``torch.float64`` and ``rtol=1e-6`` for
+        ``torch.float32`` in FP64 two-pass MGS. On even boxes when shells include
+        ``kx = D/2``, bare modes obey discrete Nyquist parity (self-conjugate corners
+        always stay real); full conjugate pairing across ``(D/2, +-ky)`` holds iff
+        ``ctf * sqrt_w`` is also conjugate-symmetric on ``kx = D/2``.
+        """
         b = len(ctf_batch)
-        ctf_mic = evaluate_ctf(ctf_batch.contiguous(), self.coords_mic, self.d0).to(torch.float32)
-        sc = (ctf_mic * self.scale_mic[None, :]).to(self.even_modes.device).double()
-        q_re = torch.zeros((b, self.k_mic, self.n_shells * 3), dtype=torch.float32, device=sc.device)
-        q_im = torch.zeros((b, self.k_mic, self.n_shells * 2), dtype=torch.float32, device=sc.device)
+        out_dev = ctf_batch.device
+        if not self.active:
+            empty = torch.zeros((b, 0, 0), dtype=dtype, device=out_dev)
+            return empty, empty, torch.zeros((b, 0), dtype=dtype, device=out_dev)
+        wide = self.even_modes.device
+        ctf_mic64 = evaluate_ctf(
+            ctf_batch.detach().to(device=wide, dtype=torch.float64).contiguous(),
+            self.coords_mic.to(wide),
+            self.d0,
+        )
+        scale_b = self._resolve_scale_mic(b, sqrt_weights, device=wide, dtype=torch.float64)
+        sc = ctf_mic64 * scale_b
+        rtol = 1e-12 if dtype == torch.float64 else 1e-6
+        q_re = torch.zeros((b, self.k_mic, self.n_shells * 3), dtype=dtype, device=wide)
+        q_im = torch.zeros((b, self.k_mic, self.n_shells * 2), dtype=dtype, device=wide)
         for s_idx, ids in enumerate(self.shell_slices):
             sc_s = sc[:, ids, None]
+            ref_s = torch.linalg.vector_norm(scale_b[:, ids], dim=1)
             a_re = sc_s * self.even_modes[ids][None, :, :]
             a_im = sc_s * self.odd_modes[ids][None, :, :]
-            q_re[:, ids, 3 * s_idx : 3 * s_idx + 3] = _orthonormalize_small(a_re)
-            q_im[:, ids, 2 * s_idx : 2 * s_idx + 2] = _orthonormalize_small(a_im)
-        return q_re.to(ctf_mic.device), q_im.to(ctf_mic.device), ctf_mic
+            q_re[:, ids, 3 * s_idx : 3 * s_idx + 3] = _orthonormalize_small(
+                a_re, rtol=rtol, ref_norm=ref_s, out_dtype=dtype
+            )
+            q_im[:, ids, 2 * s_idx : 2 * s_idx + 2] = _orthonormalize_small(
+                a_im, rtol=rtol, ref_norm=ref_s, out_dtype=dtype
+            )
+        return q_re.to(out_dev), q_im.to(out_dev), ctf_mic64.to(device=out_dev, dtype=dtype)
+
+    @torch.no_grad()
+    def validate_precomputed_basis(
+        self,
+        q_re: torch.Tensor,
+        q_im: torch.Tensor,
+        ctf_batch: torch.Tensor,
+        *,
+        sqrt_weights: torch.Tensor | None = None,
+        ref_dtype: torch.dtype,
+    ) -> None:
+        """Verify precomputed ``(Q_re, Q_im)`` matches the target-precision reference projector.
+
+        Validates shape, finiteness, self-conjugate Nyquist realness, unit/zero column norms,
+        Gram off-diagonal orthogonality, exact per-particle rank, and cancellation-free
+        subspace residual ``||(I - Q Q^T) Q_ref||_F``. Verified immutable tensor tuples are
+        weakref+version cached so repeated optimization iterations incur zero overhead while
+        any in-place mutation invalidates the cache immediately.
+        """
+        b = len(ctf_batch)
+        exp_re = (b, self.k_mic, self.n_shells * 3)
+        exp_im = (b, self.k_mic, self.n_shells * 2)
+        if tuple(q_re.shape) != exp_re or tuple(q_im.shape) != exp_im:
+            raise ValueError(
+                f"Precomputed micelle basis shape mismatch: got {(tuple(q_re.shape), tuple(q_im.shape))}, "
+                f"expected {(exp_re, exp_im)}"
+            )
+        sw_obj = self.scale_mic if sqrt_weights is None else sqrt_weights
+        v_re, v_im, v_ctf, v_sw = q_re._version, q_im._version, ctf_batch._version, sw_obj._version
+        for r_re, c_re, r_im, c_im, r_ctf, c_ctf, r_sw, c_sw, c_dt in self._validated_basis_cache:
+            if (
+                c_dt == ref_dtype
+                and r_re() is q_re and c_re == v_re
+                and r_im() is q_im and c_im == v_im
+                and r_ctf() is ctf_batch and c_ctf == v_ctf
+                and r_sw() is sw_obj and c_sw == v_sw
+            ):
+                return
+
+        if not (bool(torch.isfinite(q_re).all()) and bool(torch.isfinite(q_im).all())):
+            raise ValueError("Precomputed micelle basis must be finite")
+
+        wide = self.even_modes.device
+        q_re_ref, q_im_ref, _ = self.build_batch_basis(
+            ctf_batch.detach(), sqrt_weights=sqrt_weights, dtype=ref_dtype
+        )
+        is_f64 = ref_dtype == torch.float64
+        tol_ortho = 1e-9 if is_f64 else 1e-4
+        tol_zero_col = 1e-12 if is_f64 else 1e-6
+        tol_subspace = 1e-8 if is_f64 else 1e-3
+
+        q_im64 = q_im.detach().to(device=wide, dtype=torch.float64)
+        if bool(self.self_conjugate_mic.any()):
+            sc_wide = self.self_conjugate_mic.to(wide)
+            if float(q_im64[:, sc_wide, :].abs().max().item()) > tol_zero_col:
+                raise ValueError("Precomputed micelle Q_im must vanish on self-conjugate frequency bins")
+
+        q_re64 = q_re.detach().to(device=wide, dtype=torch.float64)
+        for q64, q_ref64, name in (
+            (q_re64, q_re_ref.to(device=wide, dtype=torch.float64), "Q_re"),
+            (q_im64, q_im_ref.to(device=wide, dtype=torch.float64), "Q_im"),
+        ):
+            if q64.shape[-1] == 0:
+                continue
+            col_norms = torch.linalg.vector_norm(q64, dim=1)
+            active = col_norms > 0.5
+            bad_active = active & ((col_norms - 1.0).abs() > tol_ortho)
+            bad_zero = (~active) & (col_norms > tol_zero_col)
+            if bool(bad_active.any()) or bool(bad_zero.any()):
+                raise ValueError(f"Precomputed micelle {name} columns must be unit-norm or zero-padded")
+            gram = torch.bmm(q64.transpose(1, 2), q64)
+            off_diag = gram - torch.diag_embed(torch.diagonal(gram, dim1=-2, dim2=-1))
+            if float(off_diag.abs().max().item()) > tol_ortho:
+                raise ValueError(f"Precomputed micelle {name} columns must be mutually orthogonal")
+            rank_q = active.sum(dim=-1)
+            rank_ref = (torch.linalg.vector_norm(q_ref64, dim=1) > 0.5).sum(dim=-1)
+            if not bool((rank_q == rank_ref).all()):
+                raise ValueError(
+                    f"Precomputed micelle {name} rank does not match sqrt_weights precision; "
+                    "rebuild via build_micelle_basis(deflator, ctf_batch, sqrt_weights=sqrt_weights) "
+                    "or pass basis=None."
+                )
+            # Cancellation-free Frobenius subspace residual ||(I - Q Q^T) Q_ref||_F >= ||...||_2.
+            resid = q_ref64 - torch.bmm(q64, torch.bmm(q64.transpose(1, 2), q_ref64))
+            subspace_err = torch.linalg.vector_norm(resid, dim=(1, 2))
+            if float(subspace_err.max().item()) > tol_subspace:
+                raise ValueError(
+                    f"Precomputed micelle {name} subspace does not match sqrt_weights precision; "
+                    "rebuild via build_micelle_basis(deflator, ctf_batch, sqrt_weights=sqrt_weights) "
+                    "or pass basis=None."
+                )
+
+        try:
+            entry = (
+                weakref.ref(q_re), v_re,
+                weakref.ref(q_im), v_im,
+                weakref.ref(ctf_batch), v_ctf,
+                weakref.ref(sw_obj), v_sw,
+                ref_dtype,
+            )
+            self._validated_basis_cache.append(entry)
+            if len(self._validated_basis_cache) > 4:
+                self._validated_basis_cache.pop(0)
+        except TypeError:
+            pass
 
     @torch.no_grad()
     def deflate_scores(

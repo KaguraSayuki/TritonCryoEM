@@ -104,11 +104,20 @@ triton-cryoem-relion --in_parts Select/job001/particles.star \
 
 ```python
 import torch
-from triton_cryoem.autograd import project_3d_to_2d, backproject_2d_to_3d
+from triton_cryoem.autograd import project_3d_to_2d, parseval_real_inner_2d
 
-# CUDA / ROCm 通用精确伴随可微投影（complex64 半谱）
-pred = project_3d_to_2d(volume_half_fft, rotations, ctf_params, shifts_px)
-loss = (pred - particles).abs().pow(2).sum()
+# 用一个合成视图演示。使用 CUDA 或 ROCm 时将 device 改成 "cuda"。
+device = "cpu"
+v = torch.randn(16, 16, 16, device=device)
+volume_half_fft = torch.fft.rfftn(torch.fft.fftshift(v)).requires_grad_()
+rotations = torch.eye(3, device=device)[None]
+shifts_px = torch.tensor([[0.25, -0.5]], device=device)
+ctf_params = torch.tensor([[12000., 12500., 0., 0.0197, 2.7e7, 0.1, 1.5, 0., 0.]], device=device)
+particles = torch.fft.rfft2(torch.randn(1, 16, 16, device=device))
+
+pred = project_3d_to_2d(volume_half_fft, rotations, ctf_params=ctf_params, shifts=shifts_px)
+residual = pred - particles
+loss = parseval_real_inner_2d(residual, residual)
 loss.backward()  # 自动反传严格 Parseval 加权梯度至 volume_half_fft
 ```
 
