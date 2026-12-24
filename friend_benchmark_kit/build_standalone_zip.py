@@ -20,6 +20,7 @@ def build_zip(out_path: pathlib.Path | None = None) -> pathlib.Path:
         out_path = dist_dir / "TritonCryoEM_Friend_Bench_v0.2.3.zip"
 
     root_files = [
+        "LICENSE",
         "SPEC.md",
         "01_probe_roofline.py",
         "cryo_bench_harness.py",
@@ -31,6 +32,7 @@ def build_zip(out_path: pathlib.Path | None = None) -> pathlib.Path:
         "bootstrap_windows.ps1",
         "run_friend_benchmark.sh",
         "run_friend_benchmark.py",
+        "tune_hard_em.py",
         "_triton_selfcheck.py",
     ]
 

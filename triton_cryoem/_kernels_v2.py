@@ -328,13 +328,16 @@ def _estep_scores_split_v2(F, S, Flat, Scores,
                   (n[:, None] < N) & (m[None, :] < M), sem="relaxed")
 
 
-@triton.autotune(configs=_estep_configs_v2(), key=["N", "M", "K", "TARGET_ARCH"])
 @triton.jit
-def _estep_scores_v2(F, S, Flat, Scores,
-                      N: tl.constexpr, M: tl.constexpr, K: tl.constexpr,
-                      KP: tl.constexpr, TARGET_ARCH: tl.constexpr,
-                      BLOCK_N: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr):
+def _score_tiles_v2(F, S, Flat, Scores, Near,
+                    N: tl.constexpr, M: tl.constexpr, K: tl.constexpr, KP: tl.constexpr,
+                    BLOCK_N: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr,
+                    REPAIR: tl.constexpr):
     n = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
+    if REPAIR:
+        retry = tl.load(Near + n, n < N, 0)
+        if tl.max(retry, axis=0) == 0:
+            return
     m = tl.program_id(1) * BLOCK_M + tl.arange(0, BLOCK_M)
     offs = tl.arange(0, BLOCK_K)
     total = tl.full((BLOCK_N, BLOCK_M, BLOCK_K), 0.0, tl.float32)
@@ -353,8 +356,19 @@ def _estep_scores_v2(F, S, Flat, Scores,
         di = ctf[:, None, :] * si[None, :, :] - pi[:, None, :]
         total += (dr * dr + di * di) * beta[None, None, :]
     result = tl.sum(total, axis=2)
-    tl.store(Scores + n[:, None] * M + m[None, :], result,
-             (n[:, None] < N) & (m[None, :] < M))
+    active = (n[:, None] < N) & (m[None, :] < M)
+    if REPAIR:
+        active = active & (retry[:, None] != 0)
+    tl.store(Scores + n[:, None] * M + m[None, :], result, active)
+
+
+@triton.autotune(configs=_estep_configs_v2(), key=["N", "M", "K", "TARGET_ARCH"])
+@triton.jit
+def _estep_scores_v2(F, S, Flat, Scores,
+                      N: tl.constexpr, M: tl.constexpr, K: tl.constexpr,
+                      KP: tl.constexpr, TARGET_ARCH: tl.constexpr,
+                      BLOCK_N: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr):
+    _score_tiles_v2(F, S, Flat, Scores, Flat, N, M, K, KP, BLOCK_N, BLOCK_M, BLOCK_K, False)
 
 
 @triton.jit

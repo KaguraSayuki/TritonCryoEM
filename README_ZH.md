@@ -86,6 +86,7 @@ triton-cryoem-agent evaluate --half1 out/half1.mrc --half2 out/half2.mrc        
 ## 核心能力
 
 - **底层 GPU 算子（`triton_cryoem/kernels.py`、`metal/`）**：紧凑切片分块 E 步彻底消除 `[N, M, D, H]` 4D 缓冲（$D=320$ 时 **25.16 GiB → 486 MiB**，单张 16 GB 显卡即可原生运行 **$1024^3$**）；无原子锁 $4^3$ 砖块 CSR 聚集 M 步消除原点写竞争（RX 9070 XT 提速 **10×**）。[活跃算子数学说明](docs/V023_ACTIVE_OPERATORS_ZH.md) · [完整 Python API](docs/V023_BENCHMARKS_AND_API_ZH.md)
+- **[在目标 GPU 上自动调优硬分配 E/M](docs/HARD_EM_AUTOTUNE.md)** — 对共享姿态库，可用 `AutoHardEM` 在目标设备实测并缓存完整的 E → argmin → M 方案。没有目标显卡时，可先用[独立工具包](friend_benchmark_kit/README.md)离线预览候选。
 - **RELION 3.0–5 桥接（`triton-cryoem-relion`）**：直接读写 RELION STAR 光学组与欧拉角，支持 6 种 GUI *External* 模式（`class2d`、`abinitio`、`global`、`refine`、`blind`、`reconstruct`）及官方 `RELION_EXTERNAL_RECONSTRUCT_EXECUTABLE` 钩子，跨 ROCm / CUDA / MPS / CPU 运行。[RELION 桥接文档](docs/RELION_BRIDGE_ZH.md)
 - **精确伴随 PyTorch 自动微分（`triton_cryoem/autograd.py`）**：提供可微投影、反投影（CSR FP32 / Op-8 FP64 / 三次插值）、立方对称折叠及 Friedel 实数秩 5 胶束扣除（`micelle_deflate_residual`），严格处理半谱 Parseval 度量权重（`gradcheck` 全过，伴随误差 $\le 8.25\times 10^{-9}$）。[可微开发技能](skills/differentiable-cryoem/SKILL.md)
 - **AI Agent 标准化 JSON 接口（`triton-cryoem-agent`）**：确定性纯 JSON CLI，独立 wheel 内置完整 6 工具 Schema，覆盖半集物理切片防泄漏、半图/掩膜网格校验、干跑预检与 Chen 2013 金标准 FSC 评估。[AGENTS.md](AGENTS.md) · [tools_schema.json](agent_kit/tools_schema.json)

@@ -43,6 +43,7 @@ if _HAS_KERNEL_BACKEND:
         triton_project_v2,
         wiener_reconstruct_3d,
     )
+    from .autotune import AutoHardEM
     from .refinement_v2 import (
         InVRAMAccumulator,
         accumulate_whitened_soft_mstep_batch,
@@ -189,6 +190,7 @@ if _HAS_TORCH:
     )
 
 __all__ = [
+    "AutoHardEM",
     "PolarRingGrid",
     "PolarRingScorer",
     "PolarTranslationFTK",
@@ -328,6 +330,7 @@ if not _HAS_TORCH:
     ]
 elif not _HAS_KERNEL_BACKEND:
     _KERNEL_ONLY = {
+        "AutoHardEM",
         "make_autotune_configs",
         "triton_project",
         "triton_estep_pose_search",
