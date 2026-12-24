@@ -145,6 +145,69 @@ def test_auto_preserves_other_layouts(monkeypatch, case):
     assert count == 2 and seen == [(128, weight.ndim, 10, group)]
 
 
+@pytest.mark.parametrize("method", ["scatter64", "centered"])
+def test_direct_mstep_box_periodicity(method):
+    d = 32
+    raw, ct, flat, coords, w = (t.cuda() for t in _inputs(1))
+    rot = torch.eye(3, device="cuda")[None]
+    p = torch.arange(1, 10, device="cuda", dtype=torch.float64).view(1, 1, 9) / 45
+    post = dict(j_top=torch.zeros(1, 1, device="cuda", dtype=torch.long),
+                active_rot=torch.ones(1, 1, device="cuda", dtype=torch.bool),
+                p_top_q=p, rho_top=p.sum(-1))
+
+    def apply(shifts, offsets=None):
+        acc = ref.InVRAMAccumulator(d)
+        if offsets is None:
+            _mstep.global_mstep(acc, raw, ct, rot[:, None], shifts[:, None],
+                                post["rho_top"], w, 10, method)
+        else:
+            n = ref.accumulate_whitened_soft_mstep_batch(
+                acc, raw.flatten(1)[:, flat], rot, shifts, ct, rot, offsets, post,
+                *coords.T, w[flat], d, 10, method=method)
+            assert n == 1
+        return acc.finalize_fp64()
+
+    small = torch.tensor([[0., -.125]], device="cuda", dtype=torch.float64)
+    large = small + small.new_tensor([[2.0**120, -(2.0**40)]])
+    offsets = ref.build_shift_stencil(1, .25, device="cuda").double()
+    shifted = offsets + (2.0**40) * offsets.sign()
+    # Isolate all three phase evaluations, including the local shift pairs.
+    torch.testing.assert_close(apply(large), apply(small), rtol=2e-12, atol=2e-12)
+    expected = apply(small, offsets)
+    torch.testing.assert_close(apply(large, offsets), expected, rtol=2e-12, atol=2e-12)
+    torch.testing.assert_close(apply(small, shifted), expected, rtol=2e-12, atol=2e-12)
+
+
+@pytest.mark.parametrize("method", ["scatter64", "centered"])
+def test_direct_local_fractional_frequency_keeps_box_sign(method):
+    # At kx = 1.5, a box along x reverses the phase in either local term.
+    d = 32
+    _, ct, _, _, _ = _inputs(1)
+    x = torch.tensor([1.5], device="cuda")
+    rot = torch.eye(3, device="cuda")[None]
+    obs = torch.ones(1, 1, device="cuda", dtype=torch.complex64)
+    p = torch.zeros(1, 1, 9, device="cuda", dtype=torch.float64)
+    p[0, 0, 0] = 1.
+    post = dict(j_top=torch.zeros(1, 1, device="cuda", dtype=torch.long),
+                active_rot=torch.ones(1, 1, device="cuda", dtype=torch.bool),
+                p_top_q=p, rho_top=p.sum(-1))
+
+    def run(base, offset):
+        acc = ref.InVRAMAccumulator(d)
+        a = x.new_tensor([[0., offset], [.25, -.375], [.75, .125], [.125, .625]])
+        offsets = torch.cat((a, -a, torch.zeros_like(a[:1])))
+        n = ref.accumulate_whitened_soft_mstep_batch(
+            acc, obs, rot, x.new_tensor([[0., base]]), ct.cuda(), rot, offsets, post,
+            x, torch.zeros_like(x), torch.ones_like(x), d, 10, method=method)
+        assert n == 1
+        return acc.finalize_fp64()[0]
+
+    expected = run(0, 2*d)
+    assert expected.norm() > 0
+    for value in (run(d, 2*d), run(0, d)):
+        torch.testing.assert_close(value, -expected, rtol=2e-12, atol=2e-12)
+
+
 def test_ht_raw_power_retains_dc():
     n, keep, d = 3, 2, 32
     raw, ct, flat, coords, _ = _inputs(n)

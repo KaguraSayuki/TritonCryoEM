@@ -144,8 +144,14 @@ def _accurate_terms(Y, Params, Shifts, X, Yfreq, W, A, B, K, D: tl.constexpr, WI
     if WIDTH > 0:
         co, si = _axis_product(Shifts, n, x, y, WIDTH)
     elif WIDTH == 0:
-        pi = tl.full((), math.pi, tl.float64)
-        phase = (tl.load(Shifts+2*n)*y + tl.load(Shifts+2*n+1)*x)*(2*pi/D)
+        d64 = tl.full((), D, tl.float64)
+        sr = tl.load(Shifts+2*n).to(tl.float64)
+        sc = tl.load(Shifts+2*n+1).to(tl.float64)
+        # Only integer frequencies admit reducing the shift itself.
+        sr = tl.where(y == tl.floor(y), libdevice.fmod(sr, d64), sr)
+        sc = tl.where(x == tl.floor(x), libdevice.fmod(sc, d64), sc)
+        dot = libdevice.fmod(sr*y + sc*x, d64)
+        phase = dot*(2*tl.full((), math.pi, tl.float64)/d64)
         co, si = libdevice.cos(phase), libdevice.sin(phase)
     else:
         # Global shifts are applied after the per-particle CTF factor.
@@ -297,6 +303,11 @@ def _finish(acc, method, workspace):
             torch.view_as_real(acc.num), acc.den, acc.D, 256, num_warps=4)
 
 
+def _direct_phase(dot, d):
+    angle = dot.fmod(d)*(2*math.pi/d)
+    return torch.view_as_real(torch.exp(1j*angle).contiguous())
+
+
 def global_mstep(acc, images, ct, rotations, shifts, posterior, precision, radius, method="auto"):
     """Grid a compact global batch after the driver's layout and FP64 checks."""
     if method == "auto":
@@ -312,21 +323,20 @@ def global_mstep(acc, images, ct, rotations, shifts, posterior, precision, radiu
     flat, x, y = _coords_v2(images.device, d, r)
     workspace = _partitions(acc, r, method)
     if method != "factorized":
-        freq = torch.fft.fftfreq(d, device=images.device, dtype=torch.float64)
+        freq = (torch.fft.fftfreq(d, device=images.device, dtype=torch.float64)*d).round()
     source_weights = precision[flat]
     # Keep particle boundaries intact even when keep does not divide 512.
     chunk = 512 // keep
     for lo in range(0, n, chunk):
         sl = slice(lo, lo+chunk)
         compact = images[sl].flatten(1)[:, flat]
+        # Both global paths apply all shifts in the table, never in the CTF terms.
+        terms = _terms(compact, ct[sl], None, x, y, source_weights, d, width=-1)
         if method == "factorized":
-            terms = _terms(compact, ct[sl], None, x, y, source_weights, d, width=-1)
             phase = _axes(shifts[sl], d, r+1)
         else:
-            terms = _terms(compact, ct[sl], shifts.new_zeros((len(compact), 2)), x, y,
-                           source_weights, d)
-            s = shifts[sl].reshape(-1, 1, 2).double()
-            phase = torch.view_as_real(torch.exp(2j*math.pi*s*freq[None, :, None]).contiguous())
+            s = shifts[sl].reshape(-1, 1, 2).double().fmod(d)
+            phase = _direct_phase(s*freq[None, :, None], d)
         _grid(acc, terms, posterior[sl], phase, None, None,
               x, y, rotations[sl].reshape(-1, 3, 3), r, method, workspace, keep)
     _finish(acc, method, workspace)
@@ -349,8 +359,12 @@ def local_mstep(acc, compact, rb, base, ct, cone, offsets, post, x, y, precision
             axes[-4:], x, y, phase, x.numel(), width, enable_fp_fusion=False)
     else:
         terms = _terms(compact, ct, base, x, y, precision, d0)
-        phi = (2*math.pi/d0)*(delta[:, :1]*y.double() + delta[:, 1:]*x.double())
-        phase = torch.view_as_real(torch.exp(1j*phi).contiguous())
+        dr, dc = delta.fmod(d0).split(1, dim=1)
+        if y.is_floating_point():
+            dr = torch.where(y == y.trunc(), dr, delta[:, :1])
+        if x.is_floating_point():
+            dc = torch.where(x == x.trunc(), dc, delta[:, 1:])
+        phase = _direct_phase(dr*y + dc*x, d0)
     # Direct deposit has no dense (T,D,H,3) workspace or per-plane CSR list.
     # Limit the work per launch on large disks as well as the number of slices.
     chunk = min(4096, max(1, (1 << 26)//x.numel())) if method in ("scatter64", "factorized") else 512
