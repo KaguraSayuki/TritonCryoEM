@@ -14,6 +14,24 @@ def device(request):
     return dev
 
 
+@pytest.mark.parametrize("device", ["cpu", "xpu", "cuda", "mps"], indirect=True)
+def test_fp64_shifts_at_box_boundaries(device):
+    d, eps = 4096, 2.0**-14
+    # Only metadata is needed. Do not allocate a full 4096-square spectrum.
+    data = torch.empty(1, dtype=torch.complex64, device=device).expand(3, d, d // 2 + 1)
+    shifts = torch.tensor([[-eps, eps], [d - eps, -d + eps], [d / 2, -d / 2]], dtype=torch.float64)
+    expected = torch.tensor([[-eps, eps], [-eps, eps], [-d / 2, -d / 2]], dtype=torch.float64)
+
+    if device != "cpu":  # The CPU reference keeps fixed shifts in FP64.
+        fixed, _ = ag._split_shifts(data, shifts)
+        torch.testing.assert_close(fixed.cpu(), expected.float(), rtol=0, atol=0)
+
+    _, live = ag._split_shifts(data, shifts.requires_grad_())
+    torch.testing.assert_close(live.cpu().double(), expected, rtol=0, atol=0)
+    grad, = torch.autograd.grad(live.sum(), shifts)
+    torch.testing.assert_close(grad, torch.ones_like(shifts), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("interpolation", ["linear", "cubic"])
 def test_mixed_precision_shift_periodicity(device, interpolation):
     d = 16

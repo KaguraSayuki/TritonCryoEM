@@ -229,6 +229,17 @@ def _move_metadata(t: torch.Tensor, device: torch.device, dtype: torch.dtype) ->
     return t.to(device=device, dtype=dtype)
 
 
+def _shift_remainder(shifts: torch.Tensor, d: int) -> torch.Tensor:
+    """Center FP64 offsets before a possible FP32 cast at a box boundary."""
+    r = shifts.fmod(d)
+    if shifts.dtype == torch.float64:
+        # D - epsilon can round to D in FP32. Subtract the nearest box
+        # directly, without first adding D/2 to a small residual.
+        half = 0.5 * d
+        r = torch.where(r >= half, r - d, torch.where(r < -half, r + d, r))
+    return r
+
+
 def _split_shifts(
     data: torch.Tensor, shifts: torch.Tensor | None,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
@@ -243,12 +254,12 @@ def _split_shifts(
         # Reduce the phase at a detached base point, including when a large
         # CPU offset is moved to a lower-precision device. The derivative is 1.
         z = shifts.detach()
-        bounded = z.fmod(d) + (shifts - z)
+        bounded = _shift_remainder(z, d) + (shifts - z)
         dtype = torch.float32 if data.device.type == "mps" else shifts.dtype
         return None, _move_metadata(bounded, data.device, dtype)
     if data.device.type != "cpu" and data.dtype == torch.complex64 and shifts.dtype == torch.float64:
         # Both directions need the same FP32 representative, even in FP64 sums.
-        shifts = _move_metadata(shifts.fmod(d), data.device, torch.float32)
+        shifts = _move_metadata(_shift_remainder(shifts, d), data.device, torch.float32)
     return shifts, None
 
 

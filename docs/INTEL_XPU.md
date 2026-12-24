@@ -10,11 +10,17 @@ For complex64 XPU tensors, `triton_cryoem.autograd.project_3d_to_2d`
 and `triton_cryoem.autograd.backproject_2d_to_3d` use the same Triton
 kernels for the forward pass and the adjoint. When you request
 `acc_dtype=torch.float64`, backprojection uses the PyTorch reference
-on the XPU and requires device support for FP64. The rotation geometry
-and interpolation weights stay in FP32 so that the two directions use
-the same cells. Only the scatter sums use FP64. The reference path
-reduces the Fourier phase modulo a full turn before the FP32 cast, as
-the Triton projector does. Learnable shifts keep the derivative of the
+on the XPU and requires device support for FP64. Keeping rotation geometry
+and interpolation weights in FP32 prevents changes in accumulation
+precision from selecting different cells within the same implementation.
+Backends may still differ at a cell boundary if one fuses a multiply-add
+and the other rounds the products separately. Only the scatter sums use
+FP64 accumulation.
+
+The reference path reduces the Fourier phase modulo a full turn before
+the FP32 cast, as the Triton projector does. FP64 shift inputs are centered
+in `[-D/2, D/2)` before narrowing so that small offsets near a full box
+survive the cast. Learnable shifts keep the derivative of the
 original, continuous phase across box boundaries. CPU-resident CTF parameters
 and particle weights are moved to the input device, and their gradients
 return to the original tensors.
