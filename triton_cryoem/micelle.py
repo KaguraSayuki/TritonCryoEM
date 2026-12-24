@@ -249,7 +249,7 @@ class AnnularMicelleDeflator:
     ) -> torch.Tensor:
         """Return ``[B, K_mic]`` positive whitening scale ``sqrt(w)`` on ``device``/``dtype``."""
         if sqrt_weights is None:
-            return self.scale_mic.to(device=device, dtype=dtype)[None, :].expand(batch_size, self.k_mic)
+            return self.scale_mic.to(device).to(dtype)[None, :].expand(batch_size, self.k_mic)
         sw = sqrt_weights.detach()
         if sw.ndim == 1:
             if sw.shape[0] == self.k_al:
@@ -274,7 +274,7 @@ class AnnularMicelleDeflator:
                 )
         else:
             raise ValueError(f"sqrt_weights must be 1D [K] or 2D [B, K], got shape {tuple(sw.shape)}")
-        sw_out = sw_mic.to(device=device, dtype=dtype)
+        sw_out = sw_mic.to(device).to(dtype)
         if not bool(torch.isfinite(sw_out).all()) or bool((sw_out < 0).any()):
             raise ValueError("sqrt_weights must be finite and nonnegative")
         return sw_out
@@ -301,9 +301,11 @@ class AnnularMicelleDeflator:
         if not self.active:
             empty = torch.zeros((b, 0, 0), dtype=dtype, device=out_dev)
             return empty, empty, torch.zeros((b, 0), dtype=dtype, device=out_dev)
+        # MPS cannot materialize a double, even during a fused copy/cast.
+        # Move to the FP64 device before widening and narrow there on return.
         wide = self.even_modes.device
         ctf_mic64 = evaluate_ctf(
-            ctf_batch.detach().to(device=wide, dtype=torch.float64).contiguous(),
+            ctf_batch.detach().to(wide).double().contiguous(),
             self.coords_mic.to(wide),
             self.d0,
         )
@@ -323,7 +325,7 @@ class AnnularMicelleDeflator:
             q_im[:, ids, 2 * s_idx : 2 * s_idx + 2] = _orthonormalize_small(
                 a_im, rtol=rtol, ref_norm=ref_s, out_dtype=dtype
             )
-        return q_re.to(out_dev), q_im.to(out_dev), ctf_mic64.to(device=out_dev, dtype=dtype)
+        return q_re.to(out_dev), q_im.to(out_dev), ctf_mic64.to(dtype).to(out_dev)
 
     @torch.no_grad()
     def validate_precomputed_basis(
@@ -375,16 +377,16 @@ class AnnularMicelleDeflator:
         tol_zero_col = 1e-12 if is_f64 else 1e-6
         tol_subspace = 1e-8 if is_f64 else 1e-3
 
-        q_im64 = q_im.detach().to(device=wide, dtype=torch.float64)
+        q_im64 = q_im.detach().to(wide).double()
         if bool(self.self_conjugate_mic.any()):
             sc_wide = self.self_conjugate_mic.to(wide)
             if float(q_im64[:, sc_wide, :].abs().max().item()) > tol_zero_col:
                 raise ValueError("Precomputed micelle Q_im must vanish on self-conjugate frequency bins")
 
-        q_re64 = q_re.detach().to(device=wide, dtype=torch.float64)
+        q_re64 = q_re.detach().to(wide).double()
         for q64, q_ref64, name in (
-            (q_re64, q_re_ref.to(device=wide, dtype=torch.float64), "Q_re"),
-            (q_im64, q_im_ref.to(device=wide, dtype=torch.float64), "Q_im"),
+            (q_re64, q_re_ref.to(wide).double(), "Q_re"),
+            (q_im64, q_im_ref.to(wide).double(), "Q_im"),
         ):
             if q64.shape[-1] == 0:
                 continue
