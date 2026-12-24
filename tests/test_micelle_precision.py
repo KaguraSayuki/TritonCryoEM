@@ -586,6 +586,34 @@ def test_relion_bridge_import_smoke():
     assert not hasattr(relion_bridge, "_diagnose_half_micelle")
 
 
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+@pytest.mark.parametrize("weighted", [False, True])
+def test_mps_micelle_basis_and_precomputed_residual(weighted):
+    d = 16
+    x, y = _make_compact_disk(d, 6)
+    ctf = _sample_ctf(2, dtype=torch.float32)
+    scales = torch.linspace(.5, 1.5, 2 * x.numel()).view(2, -1)
+    z = torch.randn(scales.shape, dtype=torch.complex64, generator=torch.Generator().manual_seed(593))
+
+    def run(device):
+        v = torch.zeros(d, d, d // 2 + 1, dtype=torch.complex64, device=device)
+        weights = torch.ones_like(x, dtype=torch.float32, device=device)
+        model = AnnularMicelleDeflator(v, x.to(device), y.to(device), weights, d0=d, fov=64.)
+        batch = ctf.to(device)
+        sw = scales.to(device) if weighted else None
+        q_re, q_im, values = build_micelle_basis(model, batch, sqrt_weights=sw)
+        assert model.active and model.even_modes.dtype == torch.float64
+        for t in (q_re, q_im, values):
+            assert t.device.type == device and t.dtype == torch.float32
+        source = z.to(device).detach().requires_grad_()
+        residual = micelle_deflate_residual(source, model, batch, basis=(q_re, q_im), sqrt_weights=sw)
+        grad, = torch.autograd.grad(residual.abs().square().sum(), source)
+        return q_re, q_im, values, residual.detach(), grad
+
+    for got, expected in zip(run("mps"), run("cpu"), strict=True):
+        torch.testing.assert_close(got.cpu(), expected, rtol=1e-5, atol=1e-5)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_cuda_micelle_deflated_loss_colored_weights_parity_and_gradcheck():
     """Verify CUDA FP64 & FP32 colored-weight H_inf deflation, gradcheck, and reverse mismatch."""
