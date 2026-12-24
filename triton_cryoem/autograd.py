@@ -212,6 +212,57 @@ def _ctf_grid_2d(
     return out
 
 
+def _fixed_shift_angle(
+    shifts: torch.Tensor, ky: torch.Tensor, kx: torch.Tensor, d: int, real_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Match _shift_phase_v2 on the independent disk, including large offsets."""
+    s = shifts.to(device=ky.device, dtype=torch.float64).fmod(d)
+    dot = (s[:, 0:1] * ky + s[:, 1:2] * kx).fmod(d)
+    return (dot * (2.0 * math.pi / d)).to(real_dtype)
+
+
+def _move_metadata(t: torch.Tensor, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Keep the FP64 part of a host leaf's backward pass off MPS."""
+    if device.type == "mps" and t.dtype == torch.float64:
+        # A fused device/dtype copy tries to cast the gradient to FP64 on MPS.
+        return t.to(dtype).to(device)
+    return t.to(device=device, dtype=dtype)
+
+
+def _shift_remainder(shifts: torch.Tensor, d: int) -> torch.Tensor:
+    """Center FP64 offsets before a possible FP32 cast at a box boundary."""
+    r = shifts.fmod(d)
+    if shifts.dtype == torch.float64:
+        # D - epsilon can round to D in FP32. Subtract the nearest box
+        # directly, without first adding D/2 to a small residual.
+        half = 0.5 * d
+        r = torch.where(r >= half, r - d, torch.where(r < -half, r + d, r))
+    return r
+
+
+def _split_shifts(
+    data: torch.Tensor, shifts: torch.Tensor | None,
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """Return the fixed kernel shifts or the differentiable phase offsets."""
+    if shifts is None:
+        return None, None
+    d = data.shape[-2]
+    if shifts.requires_grad:
+        if shifts.device.type == data.device.type == "mps":
+            # The native MPS phase grid already splits whole and fractional pixels.
+            return None, shifts
+        # Reduce the phase at a detached base point, including when a large
+        # CPU offset is moved to a lower-precision device. The derivative is 1.
+        z = shifts.detach()
+        bounded = _shift_remainder(z, d) + (shifts - z)
+        dtype = torch.float32 if data.device.type == "mps" else shifts.dtype
+        return None, _move_metadata(bounded, data.device, dtype)
+    if data.device.type != "cpu" and data.dtype == torch.complex64 and shifts.dtype == torch.float64:
+        # Both directions need the same FP32 representative, even in FP64 sums.
+        shifts = _move_metadata(_shift_remainder(shifts, d), data.device, torch.float32)
+    return shifts, None
+
+
 @torch.no_grad()
 def _project_torch_ref(
     volume: torch.Tensor,
@@ -282,11 +333,7 @@ def _project_torch_ref(
                     acc = acc + torch.where(valid, val * w, torch.zeros_like(val))
 
     if shifts is not None:
-        s64 = shifts.to(device=volume.device, dtype=torch.float64)
-        phase = (2.0 * math.pi / float(d)) * (
-            s64[:, 0:1] * ky.to(torch.float64)[None, :] + s64[:, 1:2] * ix.to(torch.float64)[None, :]
-        )
-        phase_f = phase.to(real_dtype)
+        phase_f = _fixed_shift_angle(shifts, ky, ix, d, real_dtype)
         acc = acc * torch.complex(torch.cos(phase_f), -torch.sin(phase_f))
 
     dc = (ix == 0) & (ky == 0)
@@ -315,34 +362,33 @@ def _backproject_torch_ref(
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Exact SPEC §4.4 adjoint matching ``triton_mstep_backproject_v2`` (linear + cubic)."""
     n, d, h = int(particles.shape[0]), int(particles.shape[1]), int(particles.shape[2])
-    out_real_dtype = particles.real.dtype
-    work_real = acc_dtype if acc_dtype is not None else out_real_dtype
-    work_complex = torch.complex128 if work_real == torch.float64 else torch.complex64
+    # Keep the same interpolation cells, sign decisions and weights as the
+    # forward projector. acc_dtype affects only the scatter sums.
+    real_dtype = particles.real.dtype
+    sum_real = acc_dtype if acc_dtype is not None else real_dtype
+    sum_complex = torch.complex128 if sum_real == torch.float64 else torch.complex64
 
     iy, ix, ky = _disk_independent_coords(d, r, particles.device)
-    kx_f = ix.to(work_real)
-    ky_f = ky.to(work_real)
-    rot = rotations.to(device=particles.device, dtype=work_real)
-    src = particles[:, iy, ix].to(work_complex)
+    kx_f = ix.to(real_dtype)
+    ky_f = ky.to(real_dtype)
+    rot = rotations.to(device=particles.device, dtype=real_dtype)
+    src = particles[:, iy, ix]
     src_den = None if not return_weights else (
-        torch.ones((n, ix.numel()), dtype=work_real, device=particles.device)
+        torch.ones((n, ix.numel()), dtype=real_dtype, device=particles.device)
         if den_weights is None
-        else den_weights[:, iy, ix].to(work_real)
+        else den_weights[:, iy, ix].to(real_dtype)
     )
     if shifts is not None:
-        s64 = shifts.to(device=particles.device, dtype=torch.float64)
-        phase = (2.0 * math.pi / float(d)) * (
-            s64[:, 0:1] * ky.to(torch.float64)[None, :] + s64[:, 1:2] * ix.to(torch.float64)[None, :]
-        ).to(work_real)
-        src = src * torch.complex(torch.cos(phase), torch.sin(phase))
+        phase_f = _fixed_shift_angle(shifts, ky, ix, d, real_dtype)
+        src = src * torch.complex(torch.cos(phase_f), torch.sin(phase_f))
 
-    beta = torch.where((ix == 0) & (ky == 0), 1.0, 2.0).to(work_real)[None, :]
+    beta = torch.where((ix == 0) & (ky == 0), 1.0, 2.0).to(real_dtype)[None, :]
     qx = rot[:, 0:1, 0] * kx_f[None, :] + rot[:, 0:1, 1] * ky_f[None, :]
     qy = rot[:, 1:2, 0] * kx_f[None, :] + rot[:, 1:2, 1] * ky_f[None, :]
     qz = rot[:, 2:3, 0] * kx_f[None, :] + rot[:, 2:3, 1] * ky_f[None, :]
 
-    g_num = torch.zeros(d * d * h, dtype=work_complex, device=particles.device)
-    g_den = torch.zeros(d * d * h, dtype=work_real, device=particles.device) if return_weights else None
+    g_num = torch.zeros(d * d * h, dtype=sum_complex, device=particles.device)
+    g_den = torch.zeros(d * d * h, dtype=sum_real, device=particles.device) if return_weights else None
 
     def _scatter_corner(cx: torch.Tensor, cy: torch.Tensor, cz: torch.Tensor, a: torch.Tensor, y: torch.Tensor, active: torch.Tensor) -> None:
         flip = cx < 0
@@ -358,11 +404,11 @@ def _backproject_torch_ref(
         measure = beta * torch.where(self_conj, 1.0, 0.5)
         w_num = torch.where(ok, measure * a, torch.zeros_like(a))
         val = w_num * yc
-        val = torch.where(self_conj, torch.complex(val.real, torch.zeros_like(val.real)), val)
+        val = torch.where(self_conj, torch.complex(val.real, torch.zeros_like(val.real)), val).to(sum_complex)
         addr = ((zz * d + yy) * h + xx.clamp(0, h - 1)).reshape(-1)
         g_num.scatter_add_(0, addr, val.reshape(-1))
         if g_den is not None:
-            w_den = torch.where(ok, measure * a.abs() * src_den, torch.zeros_like(a))
+            w_den = torch.where(ok, measure * a.abs() * src_den, torch.zeros_like(a)).to(sum_real)
             g_den.scatter_add_(0, addr, w_den.reshape(-1))
         paired = ok & boundary & ~self_conj
         if bool(paired.any()):
@@ -370,7 +416,7 @@ def _backproject_torch_ref(
             p_val = torch.where(paired, val.conj(), torch.zeros_like(val))
             g_num.scatter_add_(0, p_addr, p_val.reshape(-1))
             if g_den is not None:
-                p_den = torch.where(paired, measure * a.abs() * src_den, torch.zeros_like(a))
+                p_den = torch.where(paired, w_den, torch.zeros_like(w_den))
                 g_den.scatter_add_(0, p_addr, p_den.reshape(-1))
 
     if interpolation == "linear":
@@ -405,7 +451,7 @@ def _backproject_torch_ref(
                     _scatter_corner(ix0 + ex, iy0 + ey, iz0 + ez, a, src, a != 0.0)
 
     num_out = hermitian_project_3d(g_num.reshape(d, d, h)).to(particles.dtype)
-    den_out = g_den.reshape(d, d, h).to(out_real_dtype) if g_den is not None else None
+    den_out = g_den.reshape(d, d, h).to(real_dtype) if g_den is not None else None
     return num_out, den_out
 
 
@@ -425,14 +471,14 @@ def _gpu_project(
     shifts: torch.Tensor | None,
     interpolation: str,
 ) -> torch.Tensor:
-    if _HAS_TRITON and volume.is_cuda and volume.dtype == torch.complex64:
+    if _HAS_TRITON and volume.device.type in ("cuda", "xpu") and volume.dtype == torch.complex64:
         from ._kernels_impl import triton_project_v2
 
         return triton_project_v2(
             _clean_contiguous(volume),
-            _clean_contiguous(rotations.to(torch.float32)),
+            _clean_contiguous(rotations.to(device=volume.device, dtype=torch.float32)),
             fourier_radius_cutoff=r,
-            shifts=None if shifts is None else _clean_contiguous(shifts.to(torch.float32)),
+            shifts=None if shifts is None else _clean_contiguous(shifts.to(device=volume.device, dtype=torch.float32)),
             interpolation=interpolation,
         )
     if volume.device.type == "mps" and volume.dtype == torch.complex64:
@@ -461,10 +507,14 @@ def _gpu_backproject(
     particle_weights: torch.Tensor | None = None,
     den_weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    if _HAS_TRITON and particles.is_cuda and particles.dtype == torch.complex64:
+    if _HAS_TRITON and particles.device.type in ("cuda", "xpu") and particles.dtype == torch.complex64:
+        def param(t: torch.Tensor) -> torch.Tensor:
+            return _clean_contiguous(t.to(device=particles.device, dtype=torch.float32))
+
         if acc_dtype == torch.float64:
-            if interpolation == "cubic":
-                # Keep exact FP64 accumulation on GPU for cubic via portable PyTorch reference.
+            if interpolation == "cubic" or particles.device.type == "xpu":
+                # The factorized FP64 accumulator below requires CUDA/HIP.
+                # Keep XPU FP64 accumulation on the input device via PyTorch.
                 return _backproject_torch_ref(
                     particles,
                     rotations,
@@ -486,24 +536,24 @@ def _gpu_backproject(
                     .repeat(n, 1)
                     .contiguous()
                     if ctf_params is None
-                    else _clean_contiguous(ctf_params.to(torch.float32))
+                    else param(ctf_params)
                 )
                 s = (
                     particles.real.new_zeros((n, 2))
                     if shifts is None
-                    else _clean_contiguous(shifts.to(torch.float32))
+                    else param(shifts)
                 )
                 post = (
                     particles.real.new_ones((n, 1))
                     if particle_weights is None
-                    else _clean_contiguous(particle_weights.to(torch.float32)[:, None])
+                    else param(particle_weights)[:, None]
                 )
                 prec = particles.real.new_ones((d * h,))
                 global_mstep(
                     acc,
                     _clean_contiguous(particles),
                     ct,
-                    _clean_contiguous(rotations.to(torch.float32)[:, None]),
+                    param(rotations)[:, None],
                     _clean_contiguous(s[:, None]),
                     post,
                     prec,
@@ -516,11 +566,11 @@ def _gpu_backproject(
 
         num, den = triton_mstep_backproject_v2(
             _clean_contiguous(particles),
-            _clean_contiguous(rotations.to(torch.float32)),
-            ctf_params=None if ctf_params is None else _clean_contiguous(ctf_params.to(torch.float32)),
-            particle_weights=None if particle_weights is None else _clean_contiguous(particle_weights.to(torch.float32)),
+            param(rotations),
+            ctf_params=None if ctf_params is None else param(ctf_params),
+            particle_weights=None if particle_weights is None else param(particle_weights),
             fourier_radius_cutoff=r,
-            shifts=None if shifts is None else _clean_contiguous(shifts.to(torch.float32)),
+            shifts=None if shifts is None else param(shifts),
             interpolation=interpolation,
         )
         return num, (den if return_weights else None)
@@ -659,18 +709,19 @@ def project_3d_to_2d(
     if ctf_params is not None and ctf_params.shape != (rotations.shape[0], 9):
         raise ValueError(f"ctf_params must have shape {(rotations.shape[0], 9)}")
 
-    diff_shifts = shifts is not None and shifts.requires_grad
+    fixed_shifts, diff_shifts = _split_shifts(volume, shifts)
     slices = _FourierProjectFn.apply(
         volume,
         rotations,
-        None if diff_shifts else shifts,
+        fixed_shifts,
         r,
         interpolation,
         acc_dtype,
     )
-    if diff_shifts:
-        slices = slices * _shift_phase_grid(d, shifts, sign=-1.0, real_dtype=volume.real.dtype)
+    if diff_shifts is not None:
+        slices = slices * _shift_phase_grid(d, diff_shifts, sign=-1.0, real_dtype=volume.real.dtype)
     if ctf_params is not None:
+        ctf_params = _move_metadata(ctf_params, volume.device, volume.real.dtype)
         slices = slices * _ctf_grid_2d(ctf_params, d, r, real_dtype=volume.real.dtype)
     return slices
 
@@ -713,19 +764,21 @@ def backproject_2d_to_3d(
     weighted = particles
     ctf_grid = None
     if ctf_params is not None:
+        ctf_params = _move_metadata(ctf_params, particles.device, real_dtype)
         ctf_grid = _ctf_grid_2d(ctf_params, d, r, real_dtype=real_dtype)
         weighted = weighted * ctf_grid
     if particle_weights is not None:
-        weighted = weighted * particle_weights.to(real_dtype)[:, None, None]
+        particle_weights = _move_metadata(particle_weights, particles.device, real_dtype)
+        weighted = weighted * particle_weights[:, None, None]
 
-    diff_shifts = shifts is not None and shifts.requires_grad
-    if diff_shifts:
-        weighted = weighted * _shift_phase_grid(d, shifts, sign=+1.0, real_dtype=real_dtype)
+    fixed_shifts, diff_shifts = _split_shifts(particles, shifts)
+    if diff_shifts is not None:
+        weighted = weighted * _shift_phase_grid(d, diff_shifts, sign=+1.0, real_dtype=real_dtype)
 
     num = _FourierBackprojectFn.apply(
         weighted,
         rotations,
-        None if diff_shifts else shifts,
+        fixed_shifts,
         r,
         interpolation,
         acc_dtype,
@@ -740,7 +793,7 @@ def backproject_2d_to_3d(
         if ctf_grid is not None:
             den_w = den_w * ctf_grid.detach().square()
         if particle_weights is not None:
-            den_w = den_w * particle_weights.detach().to(real_dtype)[:, None, None]
+            den_w = den_w * particle_weights.detach()[:, None, None]
         _, den = _gpu_backproject(
             particles.detach(),
             rotations.detach(),

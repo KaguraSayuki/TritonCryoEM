@@ -6,6 +6,25 @@ fused periodic 2-D and 3-D interpolation kernels used by the polar scorer.
 The ROCm-specific reconstruction drivers and WMMA kernels still have their
 original hardware requirements.
 
+For complex64 XPU tensors, `triton_cryoem.autograd.project_3d_to_2d`
+and `triton_cryoem.autograd.backproject_2d_to_3d` use the same Triton
+kernels for the forward pass and the adjoint. When you request
+`acc_dtype=torch.float64`, backprojection uses the PyTorch reference
+on the XPU and requires device support for FP64. Keeping rotation geometry
+and interpolation weights in FP32 prevents changes in accumulation
+precision from selecting different cells within the same implementation.
+Backends may still differ at a cell boundary if one fuses a multiply-add
+and the other rounds the products separately. Only the scatter sums use
+FP64 accumulation.
+
+The reference path reduces the Fourier phase modulo a full turn before
+the FP32 cast, as the Triton projector does. FP64 shift inputs are centered
+in `[-D/2, D/2)` before narrowing so that small offsets near a full box
+survive the cast. Learnable shifts keep the derivative of the
+original, continuous phase across box boundaries. CPU-resident CTF parameters
+and particle weights are moved to the input device, and their gradients
+return to the original tensors.
+
 ## Run from a source checkout on Linux
 
 Use a fresh Python environment with an Intel compute runtime that exposes
@@ -20,7 +39,7 @@ because the package metadata still requests the CUDA/ROCm distribution.
 python -m pip install torch==2.16.0+xpu --index-url https://download.pytorch.org/whl/xpu
 python -m pip install numpy scipy pytest mrcfile pillow
 python -c "import torch, triton; assert torch.xpu.is_available(); print(torch.xpu.get_device_name(), torch.__version__, triton.__version__)"
-python -m pytest -q tests/test_cryoem_operators.py tests/test_xpu_operators.py tests/test_portable_p1.py
+python -m pytest -q tests/test_cryoem_operators.py tests/test_xpu_operators.py tests/test_autograd_periodicity.py tests/test_portable_p1.py
 for d in 64 128 192 256 320; do
     python benchmarks/scripts/benchmark_dispatch.py --device xpu --box "$d" \
         --particles 1024 --poses 64 --repetitions 12
