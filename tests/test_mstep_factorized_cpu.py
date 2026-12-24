@@ -3,6 +3,7 @@
 Run with TRITON_INTERPRET=1 and accelerator devices hidden in a new process.
 """
 import math
+import operator
 import os
 from types import SimpleNamespace
 
@@ -25,6 +26,8 @@ def cpu():
     # The interpreter has no HIP extern implementation. Use its CPU FP64
     # elementary functions for sin, cos and exp, leaving the kernels intact.
     with pytest.MonkeyPatch.context() as patch:
+        # The interpreter implements floating-point % with NumPy fmod.
+        patch.setattr(tl, "fmod", operator.mod, raising=False)
         patch.setattr(_mstep, "libdevice", tl)
         patch.setattr(_refinement_kernels, "libdevice", tl)
         yield torch, _mstep, refinement_v2
