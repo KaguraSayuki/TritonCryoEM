@@ -26,7 +26,8 @@ def preview(opt, shapes):
             hw,
             s,
             partial_limit=opt.partial_mib << 20,
-            preserve_scores=opt.preserve_scores or (not opt.unguarded and hw.backend == "mps"),
+            preserve_scores=opt.policy == "preserve"
+            or (opt.policy == "guarded" and hw.backend == "mps"),
         )
         widths = list(dict.fromkeys(v["width"] for v in e.values() if "width" in v))
         row = {"shape": vars(s), "K": s.k, "widths": widths, "E": list(e), "M": list(ms)}
@@ -34,9 +35,7 @@ def preview(opt, shapes):
         print(f"preview only  D={d} N={n} M={m} K={s.k}  widths={widths}  E={len(e)} M={len(ms)}")
         print("  E", *e)
         print("  M", *ms)
-    if not opt.unguarded and not opt.preserve_scores and hw.backend != "mps":
-        print("The runtime retains public E if its backend selects an atomic split.")
-    return {"mode": "preview", "hardware": vars(hw), "results": rows}
+    return {"mode": "preview", "policy": opt.policy, "hardware": vars(hw), "results": rows}
 
 
 def public(args, variant=""):
@@ -109,8 +108,8 @@ def measure(opt, d, n, m, device):
     tune = AutoHardEM(
         cache_dir=opt.cache_dir,
         cache_only=opt.require_hit,
-        preserve_scores=opt.preserve_scores,
-        guard_scores=not opt.unguarded,
+        preserve_scores=opt.policy == "preserve",
+        guard_scores=opt.policy != "fast",
         max_partial_bytes=opt.partial_mib << 20,
         workload=opt.workload,
     )
@@ -121,7 +120,7 @@ def measure(opt, d, n, m, device):
     first_ms = (time.perf_counter() - start) * 1000
     report = tune.last_report.copy()
     if opt.require_hit and report["source"] != "disk":
-        raise RuntimeError("No compatible cached plan found")
+        raise RuntimeError(report.get("cache_disabled", "No compatible cached plan found"))
     correct = int((actual[1] == gt).sum().item())
     del actual
     # Perturb the noisy observations after selection and permute the bank. Keep
@@ -165,7 +164,8 @@ def measure(opt, d, n, m, device):
         row["v1_ms"], row["v2_ms"] = times["v1"], times["v2"]
         row["vs_best_existing"] = min(a, row["v1_ms"], row["v2_ms"]) / b
     print(
-        f"D={d} N={n} M={m}  {report['source']}  {'/'.join(report['plan'])}  "
+        f"D={d} N={n} M={m}  {report['source']}  {report['score_policy']}  "
+        f"{report['public_reduction']}  E={len(report['e_candidates'])}  {'/'.join(report['plan'])}  "
         f"first={first_ms:.1f} ms  public={a:.4f} ms  auto={b:.4f} ms  "
         f"{a / b:.2f}x  top1={validation['matching_labels']}/{n}",
         flush=True,
@@ -202,11 +202,27 @@ def main():
     p.add_argument("--no-ctf", action="store_true")
     scoring = p.add_mutually_exclusive_group()
     scoring.add_argument(
-        "--preserve-scores", action="store_true", help="keep the public E reduction"
+        "--preserve-scores",
+        action="store_const",
+        dest="policy",
+        const="preserve",
+        help="keep the public E reduction and tune M (default)",
     )
     scoring.add_argument(
-        "--unguarded", action="store_true", help="allow FP32 reordering even for near ties"
+        "--guarded",
+        action="store_const",
+        dest="policy",
+        const="guarded",
+        help="opt in to Triton E tuning with relative near-tie retries",
     )
+    scoring.add_argument(
+        "--unguarded",
+        action="store_const",
+        dest="policy",
+        const="fast",
+        help="allow FMA and FP32 reordering even for near ties",
+    )
+    p.set_defaults(policy="preserve")
     p.add_argument(
         "--compare-mstep", action="store_true", help="also time public E with explicit V1 and V2 M"
     )

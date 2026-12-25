@@ -1,6 +1,7 @@
 """Hardware-independent search, correctness gates, cache isolation and live operators."""
 
 import json
+import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -181,8 +182,9 @@ def test_cache_key_separation_and_hit(tmp_path, simulated, monkeypatch):
 
     assert read(*args) == "disk"
     assert read(*args, workload="changed") == "fallback"
-    assert read(*args, preserve_scores=True) == "fallback"
-    assert read(*args, guard_scores=False) == "fallback"
+    assert read(*args, preserve_scores=True) == "disk"
+    assert read(*args, preserve_scores=False) == "fallback"
+    assert read(*args, preserve_scores=False, guard_scores=False) == "fallback"
     assert read(*args, max_partial_bytes=0) == "fallback"
     assert read(*args, object()) == "fallback"
     assert read(*args[:2], range(8)) == "fallback"
@@ -194,6 +196,85 @@ def test_cache_key_separation_and_hit(tmp_path, simulated, monkeypatch):
     (path,) = tmp_path.iterdir()
     assert set(json.loads(path.read_bytes())) == {"e", "m", "key"}
     assert "Unlisted" not in path.read_text()
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_large_split_grid_keeps_guarded_search(tmp_path, simulated, monkeypatch, backend):
+    identity, args = simulated
+    hw = Hardware(backend, units=170, cache=96 << 20, lanes=32)
+    monkeypatch.setattr(at, "_hardware", lambda device: (hw, identity))
+    monkeypatch.setattr(at.op, "_estep_use_split_v2", lambda *a: True)
+    shape = Shape(192, 1024, 64, True)
+    keys = set()
+    for policy, opts in [
+        ("preserve", {}),
+        ("guarded", {"preserve_scores": False}),
+        ("fast", {"preserve_scores": False, "guard_scores": False}),
+    ]:
+        t = at.AutoHardEM(tmp_path, cache_only=True, **opts)
+        _, es, ms, report = t._choose(args, shape, False)
+        assert report["score_policy"] == policy
+        assert report["public_reduction"] == "split-atomic"
+        assert report["e_candidates"] == list(es)
+        assert len(ms) > 1
+        if policy == "preserve":
+            assert es == {"public": {}}
+        else:
+            assert any("tile" in cfg for cfg in es.values())
+            assert any("width" in cfg for cfg in es.values())
+            for cfg in es.values():
+                if cfg:
+                    assert cfg.get("guard", False) == (policy == "guarded")
+                    assert cfg.get("split", False) == (policy == "guarded")
+        keys.add(report["key"])
+    assert len(keys) == 3
+
+
+def test_windows_driver_versions(monkeypatch):
+    # Simulate the Windows display class with mixed vendors and a stale subkey.
+    adapters = {
+        "0000": (r"PCI\VEN_10DE", "32.0.1"),
+        "0001": (r"pci\ven_1002", "32.0.3"),
+        "0002": (r"PCI\VEN_1002", "32.0.2"),
+        "0003": None,
+        "Properties": None,
+    }
+
+    def query(key, name):
+        if not adapters[key]:
+            raise FileNotFoundError
+        return adapters[key][name == "DriverVersion"], 1
+
+    registry = SimpleNamespace(
+        HKEY_LOCAL_MACHINE=None,
+        OpenKey=lambda _, key: nullcontext(key),
+        QueryInfoKey=lambda root: (len(adapters), 0, 0),
+        EnumKey=lambda root, i: list(adapters)[i],
+        QueryValueEx=query,
+    )
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(at.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(at.platform, "release", lambda: "11")
+    assert at._driver_version(SimpleNamespace(driver_version="native"), "hip") == "native"
+    assert at._driver_version(object(), "cuda") == "32.0.1"
+    assert at._driver_version(object(), "hip") == "32.0.2,32.0.3"
+    assert at._driver_version(object(), "xpu") is None
+    adapters["0001"] = (r"PCI\VEN_1002", "32.0.4")
+    assert at._driver_version(object(), "hip") == "32.0.2,32.0.4"
+
+
+def test_unknown_driver_is_memory_only(tmp_path, simulated):
+    identity, args = simulated
+    identity.update(driver=None, os="Windows")
+    t = at.AutoHardEM(tmp_path)
+    t(*args)
+    assert t.last_report["source"] == "calibrated" and "cache_disabled" in t.last_report
+    assert not list(tmp_path.iterdir())
+    t(*args)
+    assert t.last_report["source"] == "memory"
+    fresh = at.AutoHardEM(tmp_path, cache_only=True)
+    fresh(*args)
+    assert fresh.last_report["source"] == "fallback"
 
 
 @pytest.mark.parametrize("data", [b"{", b"[]", b'{"e":"unknown","m":[]}', b"x" * 4097])
@@ -265,6 +346,8 @@ def test_live_calibrate_and_reload(device, tmp_path):
     args = tuple(t.to(device) for t in cpu)
     t = tc.AutoHardEM(tmp_path)
     result = t(*args)
+    assert t.last_report["score_policy"] == "preserve"
+    assert t.last_report["plan"][0] == "public"
     assert t.last_report["source"] == "calibrated"
     assert not t.last_report.get("cache_error")
 
@@ -327,9 +410,10 @@ def test_live_selective_retry(device):
     reference = em.scores(batch)
     # Include adjacent rows with different decisions, and a masked last tile.
     trial = torch.arange(11, device=device, dtype=torch.float32).expand(37, -1).contiguous()
-    trial[0, 1] = 1e-6
+    trial[0, :2] = torch.tensor([1.0, 1.000001], device=device)
     trial[4, 0] = float("nan")
     trial[36, 1] = 0.0
+    trial[9, 1] = 1e-6  # small magnitude alone must not trigger a retry
     expected = trial.clone()
     expected[[0, 4, 36]] = reference[[0, 4, 36]]
     output = em.repair_near(batch, trial, 2e-5)
@@ -355,3 +439,107 @@ def test_live_packed_slab_and_exact_groups(device):
         a, b = em.grouped(batch, labels.to(device), config=(8, 64, 2, 1, True), radial=radial)
         assert h.rel_l2_error(a.cpu(), num) < 1e-5
         assert h.rel_l2_error_real(b.cpu(), den) < 1e-5
+
+
+@pytest.mark.parametrize("device", [d for d in _devices() if d != "mps"])
+def test_live_non_dc_cancellation(device, monkeypatch):
+    """The RX 9070 XT counterexample from the review of PR 28."""
+    from triton_cryoem import _hard_em as em
+
+    flat = torch.ones(1, device=device, dtype=torch.int32)
+    features = torch.zeros((1, 3, 128), device=device, dtype=torch.float32)
+    slices = features.new_zeros((3, 2, 128))
+    features[0, :, 0] = features.new_tensor([147456.03125, 0, 0.75])
+    slices[:, 0, 0] = features.new_tensor([196608.03125, 196608.046875, 196616])
+    slices[1, 1, 0] = 1 / 256
+    batch = em.Batch(4, flat, flat, flat, features.new_empty(0), features, slices)
+    # Inject already packed values so neither projection nor CTF evaluation
+    # rounds the counterexample away. Exercise both candidate launch sites.
+    monkeypatch.setattr(em, "prepare", lambda *args: batch)
+    monkeypatch.setattr(em, "_allocate", lambda *args: (batch, None))
+    monkeypatch.setattr(em, "_project", lambda *args: None)
+    monkeypatch.setattr(em, "_pack", lambda *args: None)
+    args = features, None, None, None
+    expected = features.new_tensor([[0, 1.71661376953125e-5, 71.251953125]])
+    fused = features.new_tensor([[0.0001220703125, 4.76837158203125e-5, 71.251953125]])
+    assert at._error(fused, expected) < 1e-5
+    assert int(fused.argmin()) == 1
+    assert float(fused[0, 0] - fused[0, 1]) > 2e-5
+    public = at._estep(args, {}, True)[1]
+    assert torch.equal(public, expected)
+    for cfg in ({"tile": (8, 16, 32, 1, 4, 1, True)}, {"width": 256, "block": (8, 16, 4)}):
+        opts = dict(cfg, guard=True, split=False)
+        for scale in (1, 0.125, 8):
+            features[:, :2] *= scale
+            slices *= scale
+            guarded = at._estep(args, opts, True)[1]
+            assert torch.equal(guarded, expected * (scale * scale))
+            features[:, :2] /= scale
+            slices /= scale
+
+
+@pytest.mark.parametrize("device", [d for d in _devices() if d != "mps"])
+def test_live_grouped_label_bounds(device):
+    from triton_cryoem import _hard_em as em
+
+    flat = torch.ones(1, device=device, dtype=torch.int32)
+    f = torch.zeros((3, 3, 128), device=device)
+    batch = em.Batch(4, flat, flat, flat, f.new_empty(0), f, f.new_empty((3, 2, 128)))
+    for bad in (-1, 3, 2**32):
+        labels = torch.tensor([1, bad, 0], device=device, dtype=torch.int64)
+        with pytest.raises(ValueError, match="pose indices"):
+            em.grouped(batch, labels)
+
+
+@pytest.mark.parametrize("device", [d for d in _devices() if d != "mps"])
+def test_live_split_retry_cold_and_replay(device, monkeypatch):
+    """Force a split reduction even on GPUs where this shape normally uses direct E."""
+    import cryo_bench_harness as h
+    from triton_cryoem import _hard_em as em
+
+    ds = h.build_closed_loop_dataset(32, 37, 11, device="cpu")
+    args = tuple(ds[k].to(device) for k in ("V_gt", "particles", "R_cand_f32", "ctf_params"))
+    b = em.prepare(*args)
+    monkeypatch.setattr(at.op, "_estep_use_split_v2", lambda *a: True)
+    ref = tc.triton_estep_pose_search(*args)
+    monkeypatch.setattr(at.op, "_warm_score_shapes", set())
+    # A first call must return the entire public result, including far rows.
+    rows = torch.arange(11, device=device, dtype=torch.float32).expand(37, -1).contiguous()
+    cold = em.repair_near(b, rows, 2e-5, split=True)
+    torch.testing.assert_close(cold, ref, rtol=1e-5, atol=0)
+    assert cold.data_ptr() != rows.data_ptr()
+
+    def check(output):
+        expected = rows.clone()
+        retry = rows[:, 1] == 0
+        expected[retry] = ref[retry]
+        torch.testing.assert_close(output, expected, rtol=1e-5, atol=0)
+        assert torch.equal(output[~retry], rows[~retry])
+
+    rows[::3, 1] = 0
+    check(em.repair_near(b, rows, 2e-5, split=True))
+    if device == "cuda":
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            out = em.repair_near(b, rows, 2e-5, split=True)
+        for offset in (0, 1, 2):
+            rows[:, 1] = 1
+            rows[offset::3, 1] = 0
+            graph.replay()
+            check(out)
+
+
+@pytest.mark.parametrize("device", [d for d in _devices() if d != "mps"])
+@pytest.mark.parametrize("width", [8, 4097])
+def test_live_relative_retry_mask(device, width):
+    from triton_cryoem import _hard_em as em
+
+    pairs = torch.tensor(
+        [[1, 2], [1, 1.000001], [0, 1e-6], [0, 0], [1, float("nan")], [-1, 1]],
+        dtype=torch.float32,
+        device=device,
+    )
+    table = pairs.new_full((len(pairs), width), 3)
+    table[:, :2] = pairs
+    for scale in (2**-20, 1, 2**20):
+        assert em._retry_flags(table * scale, 2e-5).tolist() == [0, 1, 0, 1, 1, 1]

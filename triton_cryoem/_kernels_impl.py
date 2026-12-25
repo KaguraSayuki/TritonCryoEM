@@ -326,6 +326,39 @@ def _estep_use_split_v2(N, M, K, device):
     return K > 256 and score_tiles < waves * _estep_sms_v2[key]
 
 
+# Only used to keep a sparse retry from becoming the first tuning sample.
+# Triton owns each (N, M, K, target) configuration, including its launch options.
+_warm_score_shapes = set()
+
+
+def _score_packed_v2(features, slices, flat, split, *, table=None, flags=None):
+    """Run the public FP32 reduction, optionally for selected rows only."""
+    N, M, K, KP = len(features), len(slices), flat.numel(), features.size(-1)
+    key = (features.device, N, M, K, split)
+    repair = flags is not None and key in _warm_score_shapes
+    # Use the same int32 argument type and the same autotune key for both
+    # specializations. Never read a global last-selected launch configuration.
+    near = flags if repair else flat
+    if split:
+        # Both autotune trials and graph replays must begin with fresh zeros.
+        # Keep untouched candidate rows separate from the atomic destination.
+        out = features.new_zeros((N, M))
+        kernel = _estep_scores_split_v2
+    else:
+        out = table if repair else features.new_empty((N, M))
+        kernel = _estep_scores_v2
+
+    def grid(meta):
+        tiles = (triton.cdiv(N, meta["BLOCK_N"]), triton.cdiv(M, meta["BLOCK_M"]))
+        return (*tiles, triton.cdiv(K, meta["BLOCK_K"])) if split else tiles
+
+    kernel[grid](features, slices, flat, out, near, repair, N, M, K, KP,
+                 _target_key(features.device), enable_fp_fusion=False)
+    if not repair:
+        # A cold disk hit already computed all rows. Return them directly.
+        _warm_score_shapes.add(key)
+        return out
+    return torch.where(flags[:, None].bool(), out, table) if split else out
 
 
 @_on_input_device
@@ -379,10 +412,6 @@ def triton_estep_pose_search_v2(volume: torch.Tensor, particles: torch.Tensor,
     features = torch.empty((N, 3, KP), dtype=torch.float32, device=volume.device)
     slices = torch.empty((M, 2, KP), dtype=torch.float32, device=volume.device)
     split = _estep_use_split_v2(N, M, K, volume.device)
-    # Every invocation (including every graph replay) starts the additive
-    # small-grid path at zero. The autotuner separately resets each trial.
-    scores = (torch.zeros if split else torch.empty)(
-        (N, M), dtype=torch.float32, device=volume.device)
     _estep_pack_v2[(triton.cdiv(K, 256), N)](
         _real_view(particles), coeff if coeff is not None else flat,
         flat, kx, ky, features, shifts if shifts is not None else flat,
@@ -393,18 +422,8 @@ def triton_estep_pose_search_v2(volume: torch.Tensor, particles: torch.Tensor,
         _real_view(volume), rotations, flat, kx, ky, slices, flat,
         D, M, K, KP, True, False, interpolation == "cubic", target,
         enable_fp_fusion=False)
-    if split:
-        _estep_scores_split_v2[lambda meta: (triton.cdiv(N, meta["BLOCK_N"]),
-                                               triton.cdiv(M, meta["BLOCK_M"]),
-                                               triton.cdiv(K, meta["BLOCK_K"]))](
-            features, slices, flat, scores, N, M, K, KP, target,
-            enable_fp_fusion=False)
-    else:
-        _estep_scores_v2[lambda meta: (triton.cdiv(N, meta["BLOCK_N"]),
-                                         triton.cdiv(M, meta["BLOCK_M"]))](
-            features, slices, flat, scores, N, M, K, KP, target,
-            enable_fp_fusion=False)
-    return scores
+    return _score_packed_v2(features, slices, flat, split)
+
 
 @_on_input_device
 def triton_mstep_backproject_v2(particles: torch.Tensor, rotations: torch.Tensor,

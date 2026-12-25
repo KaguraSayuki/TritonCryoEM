@@ -305,11 +305,15 @@ def _estep_split_configs_v2():
 @triton.autotune(configs=_estep_split_configs_v2(),
                  key=["N", "M", "K", "TARGET_ARCH"], reset_to_zero=["Scores"])
 @triton.jit
-def _estep_scores_split_v2(F, S, Flat, Scores,
+def _estep_scores_split_v2(F, S, Flat, Scores, Near, REPAIR: tl.constexpr,
                             N: tl.constexpr, M: tl.constexpr, K: tl.constexpr,
                             KP: tl.constexpr, TARGET_ARCH: tl.constexpr,
                             BLOCK_N: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr):
     n = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
+    if REPAIR:
+        retry = tl.load(Near + n, n < N, 0)
+        if tl.max(retry, axis=0) == 0:
+            return
     m = tl.program_id(1) * BLOCK_M + tl.arange(0, BLOCK_M)
     k = tl.program_id(2) * BLOCK_K + tl.arange(0, BLOCK_K)
     pmask = (n[:, None] < N) & (k[None, :] < K)
@@ -324,15 +328,18 @@ def _estep_scores_split_v2(F, S, Flat, Scores,
     dr = ctf[:, None, :] * sr[None, :, :] - pr[:, None, :]
     di = ctf[:, None, :] * si[None, :, :] - pi[:, None, :]
     result = tl.sum((dr * dr + di * di) * beta[None, None, :], axis=2)
-    tl.atomic_add(Scores + n[:, None] * M + m[None, :], result,
-                  (n[:, None] < N) & (m[None, :] < M), sem="relaxed")
+    active = (n[:, None] < N) & (m[None, :] < M)
+    if REPAIR:
+        active = active & (retry[:, None] != 0)
+    tl.atomic_add(Scores + n[:, None] * M + m[None, :], result, active, sem="relaxed")
 
 
+@triton.autotune(configs=_estep_configs_v2(), key=["N", "M", "K", "TARGET_ARCH"])
 @triton.jit
-def _score_tiles_v2(F, S, Flat, Scores, Near,
-                    N: tl.constexpr, M: tl.constexpr, K: tl.constexpr, KP: tl.constexpr,
-                    BLOCK_N: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr,
-                    REPAIR: tl.constexpr):
+def _estep_scores_v2(F, S, Flat, Scores, Near, REPAIR: tl.constexpr,
+                      N: tl.constexpr, M: tl.constexpr, K: tl.constexpr,
+                      KP: tl.constexpr, TARGET_ARCH: tl.constexpr,
+                      BLOCK_N: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr):
     n = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
     if REPAIR:
         retry = tl.load(Near + n, n < N, 0)
@@ -360,15 +367,6 @@ def _score_tiles_v2(F, S, Flat, Scores, Near,
     if REPAIR:
         active = active & (retry[:, None] != 0)
     tl.store(Scores + n[:, None] * M + m[None, :], result, active)
-
-
-@triton.autotune(configs=_estep_configs_v2(), key=["N", "M", "K", "TARGET_ARCH"])
-@triton.jit
-def _estep_scores_v2(F, S, Flat, Scores,
-                      N: tl.constexpr, M: tl.constexpr, K: tl.constexpr,
-                      KP: tl.constexpr, TARGET_ARCH: tl.constexpr,
-                      BLOCK_N: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr):
-    _score_tiles_v2(F, S, Flat, Scores, Flat, N, M, K, KP, BLOCK_N, BLOCK_M, BLOCK_K, False)
 
 
 @triton.jit

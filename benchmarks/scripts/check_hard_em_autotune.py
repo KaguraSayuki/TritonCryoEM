@@ -1,6 +1,6 @@
 """Stress cached hard E/M plans after changing the shared pose bank.
 
-Run tune_hard_em.py at 192 1024 64 normally, with --preserve-scores and with --unguarded.
+Run tune_hard_em.py at 192 1024 64 normally, with --guarded and with --unguarded.
 Use a temporary cache for the deliberate accuracy failure.
 """
 
@@ -31,11 +31,20 @@ def run(device, cache):
     vol, p, r, c = (ds[k].to(device) for k in ("V_gt", "particles", "R_cand_f32", "ctf_params"))
     del ds
     args = vol, p, r, c
-    tuned = tc.AutoHardEM(cache, cache_only=True)
-    original = tuned(*args)
+    keep = tc.AutoHardEM(cache, cache_only=True)
+    keep(*args)
+    assert keep.last_report["source"] == "disk" and keep.last_report["plan"][0] == "public"
+    tuned = tc.AutoHardEM(cache, cache_only=True, preserve_scores=False)
+    tuned(*args)
     if tuned.last_report["source"] != "disk":
-        raise RuntimeError("expected a calibrated plan")
-    record = {"plan": tuned.last_report["plan"], "hardware": tuned.last_report["hardware"]}
+        raise RuntimeError("expected a calibrated --guarded plan")
+    record = {
+        "plan": tuned.last_report["plan"],
+        "hardware": tuned.last_report["hardware"],
+        "public_reduction": tuned.last_report["public_reduction"],
+        "e_candidates": tuned.last_report["e_candidates"],
+    }
+    original = tuned(*args)
     if device == "cuda":
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
@@ -51,7 +60,11 @@ def run(device, cache):
     held = vol, p, nearby(r), c
     scores = tc.triton_estep_pose_search(*held)
     ids = scores.argmin(1)
-    fast = tc.AutoHardEM(cache, cache_only=True, guard_scores=False)
+    repeat = tc.triton_estep_pose_search(*held)
+    record["public_repeat_changed"] = int((repeat.argmin(1) != ids).sum().item())
+    record["public_repeat_exact"] = torch.equal(repeat, scores)
+    fast_opts = {"cache_only": True, "preserve_scores": False, "guard_scores": False}
+    fast = tc.AutoHardEM(cache, **fast_opts)
     naive = fast(*held)
     assert fast.last_report["source"] == "disk"
     changed = int((naive[1] != ids).sum().item())
@@ -64,23 +77,27 @@ def run(device, cache):
         auto_changed=auto_changed,
         auto_error=h.rel_l2_error_real(automatic[0].cpu(), scores.cpu()),
     )
-    assert auto_changed == 0, record
+    assert auto_changed == 0 and record["auto_error"] < 1e-5, record
     if device == "cuda":
         # Change a captured input in-place. The graph must compute new flags.
         r.copy_(held[2])
         graph.replay()
         assert torch.equal(result[1], ids)
         record["graph_changed_bank"] = True
-    keep = tc.AutoHardEM(cache, cache_only=True, preserve_scores=True)
     fixed = keep(*held)
-    assert keep.last_report["source"] == "disk"
-    assert torch.equal(fixed[1], ids)
-    record.update(preserve_plan=keep.last_report["plan"], identical=torch.equal(fixed[0], scores))
+    record.update(
+        preserve_plan=keep.last_report["plan"],
+        identical=torch.equal(fixed[0], scores),
+        preserve_changed=int((fixed[1] != ids).sum().item()),
+    )
+    assert record["preserve_changed"] == 0, record
+    if record["public_reduction"] == "direct":
+        assert record["identical"], record
     # This test intentionally retires the winner. Never overwrite the user's plan.
     with tempfile.TemporaryDirectory() as tmp:
         path = cache / (fast.last_report["key"] + ".json")
         shutil.copyfile(path, Path(tmp) / path.name)
-        guarded = tc.AutoHardEM(tmp, cache_only=True, guard_scores=False)
+        guarded = tc.AutoHardEM(tmp, **fast_opts)
         actual = guarded(*held, verify=True)
         assert torch.equal(actual[1], ids)
         expected = tc.triton_mstep_backproject(p, held[2][ids].contiguous(), c)
@@ -94,7 +111,7 @@ def run(device, cache):
         )
         if changed:
             assert record["guard"] == "fallback"
-            new = tc.AutoHardEM(tmp, cache_only=True, guard_scores=False)
+            new = tc.AutoHardEM(tmp, **fast_opts)
             assert torch.equal(new(*held)[1], ids)
             assert new.last_report["plan"] == ("public", "public")
     return record

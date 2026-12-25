@@ -14,7 +14,6 @@ import triton.language as tl
 
 from . import _kernels_impl as op
 from ._kernels_v1 import _scatter_corner
-from ._kernels_v2 import _score_tiles_v2
 
 
 @dataclass
@@ -147,37 +146,12 @@ def _direct_tiled(
     )
 
 
-def scores(b, *, tile=None, match_dispatch=False):
+def scores(b, *, tile=None, match_dispatch=False, fusion=False):
     n, m, k, kp = b.shape
     if tile is None:
-        if match_dispatch and op._estep_use_split_v2(n, m, k, b.f.device):
-            # Same additive small-grid path as the public E operator.
-            out = b.f.new_zeros((n, m))
-            op._estep_scores_split_v2[
-                lambda t: (
-                    triton.cdiv(n, t["BLOCK_N"]),
-                    triton.cdiv(m, t["BLOCK_M"]),
-                    triton.cdiv(k, t["BLOCK_K"]),
-                )
-            ](
-                b.f,
-                b.s,
-                b.flat,
-                out,
-                n,
-                m,
-                k,
-                kp,
-                op._target_key(b.f.device),
-                enable_fp_fusion=False,
-            )
-            return out
-        out = b.f.new_empty((n, m))
-        op._estep_scores_v2[lambda t: (triton.cdiv(n, t["BLOCK_N"]), triton.cdiv(m, t["BLOCK_M"]))](
-            b.f, b.s, b.flat, out, n, m, k, kp, op._target_key(b.f.device), enable_fp_fusion=False
-        )
-        return out
-    bn, bm, bk, parts, warps, stages, adjacent, fusion = tile
+        split = match_dispatch and op._estep_use_split_v2(n, m, k, b.f.device)
+        return op._score_packed_v2(b.f, b.s, b.flat, split)
+    bn, bm, bk, parts, warps, stages, adjacent = tile
     out = b.f.new_empty((parts, n, m))
     grid = (triton.cdiv(n, bn) * triton.cdiv(m, bm), parts)
     _direct_tiled[grid](
@@ -207,58 +181,30 @@ def _mark_near(Table, Flags, M: tl.constexpr, BLOCK: tl.constexpr, GAP: tl.const
     col = tl.arange(0, BLOCK)
     values = tl.load(Table + row * M + col, col < M, float("inf"))
     best = tl.min(values, 0)
-    near = values <= best + GAP * tl.maximum(1.0, best)
+    near = (values - best) <= GAP * best
     bad = ~((values >= 0) & (values < float("inf")))
     retry = (tl.sum(near.to(tl.int32), 0) > 1) | (tl.sum(((col < M) & bad).to(tl.int32), 0) > 0)
     tl.store(Flags + row, retry.to(tl.int32))
 
 
-_repair_configs = {}
-
-
-def repair_near(b, table, gap):
-    """Retry close rows on the device using the public E tile and reduction.
-
-    The threshold is a numerical heuristic. Use the public path for every row
-    if the reduction must stay fixed. The split-atomic path is handled upstream.
-    """
-    n, m, k, kp = b.shape
-    if m < 2:
-        return table
-    key = (table.device, n, m, k)
-    cfg = _repair_configs.get(key)
-    if cfg is None:
-        # Establish exactly this shape's public config, including after a disk
-        # hit in a new process. Cache only metadata, never a particle tensor.
-        original = scores(b)
-        cfg = getattr(op._estep_scores_v2, "best_config", None)
-        if cfg is None:
-            return original
-        _repair_configs[key] = cfg
+def _retry_flags(table, gap):
+    n, m = table.shape
     if m <= 4096:
         flags = table.new_empty(n, dtype=torch.int32)
         _mark_near[(n,)](table, flags, m, triton.next_power_of_2(m), gap, num_warps=4)
-    else:
-        a, z = table.topk(2, dim=1, largest=False).values.unbind(1)
-        flags = ((z - a <= gap * a.clamp_min(1)) | ~torch.isfinite(table).all(1) | (a < 0)).int()
-    grid = (triton.cdiv(n, cfg.kwargs["BLOCK_N"]), triton.cdiv(m, cfg.kwargs["BLOCK_M"]))
-    _score_tiles_v2[grid](
-        b.f,
-        b.s,
-        b.flat,
-        table,
-        flags,
-        n,
-        m,
-        k,
-        kp,
-        REPAIR=True,
-        **cfg.kwargs,
-        num_warps=cfg.num_warps,
-        num_stages=cfg.num_stages,
-        enable_fp_fusion=False,
-    )
-    return table
+        return flags
+    a, z = table.topk(2, dim=1, largest=False).values.unbind(1)
+    return ((z - a <= gap * a) | ~torch.isfinite(table).all(1) | (a < 0)).int()
+
+
+def repair_near(b, table, gap, *, split=False):
+    """Retry ambiguous rows with the public reduction for this device and shape.
+
+    This relative test is heuristic. The default policy preserves the public
+    reduction for every row, even when the two minima look well separated.
+    """
+    flags = _retry_flags(table, gap)
+    return op._score_packed_v2(b.f, b.s, b.flat, split, table=table, flags=flags)
 
 
 @lru_cache(maxsize=64)
@@ -349,13 +295,22 @@ def _grouped(
 
 def grouped(b, labels, *, config=(8, 128, 4, 1, False), radial=False):
     """Exact assignment groups with arbitrary counts, including empty rows."""
-    n, m, k, kp = b.shape
+    n, m, _, _ = b.shape
     if (
         labels.shape != (n,)
         or labels.device != b.f.device
         or labels.dtype not in (torch.int32, torch.int64)
     ):
         raise ValueError("expected one integer assignment per particle on the input device")
+    # Check before narrowing: an invalid int64 index could wrap to a valid bin.
+    if bool(((labels < 0) | (labels >= m)).any()):
+        raise ValueError("pose indices must be in [0, M)")
+    return _grouped_from_argmin(b, labels, config=config, radial=radial)
+
+
+def _grouped_from_argmin(b, labels, *, config, radial=False):
+    """Trusted argmin results need no host synchronization during graph replay."""
+    _, m, k, kp = b.shape
     d = b.d
     bn, bk, warps, stages, transpose = config
     keys, ids = torch.sort(labels.to(torch.int32), stable=True)
@@ -394,7 +349,7 @@ def grouped(b, labels, *, config=(8, 128, 4, 1, False), radial=False):
     return num, den
 
 
-def streamed(vol, particles, rotations, ctf, width, *, block):
+def streamed(vol, particles, rotations, ctf, width, *, block, fusion=False):
     """Score each compact frequency interval as soon as its features are ready."""
     if width < 1:
         raise ValueError("width must be positive")
@@ -423,6 +378,6 @@ def streamed(vol, particles, rotations, ctf, width, *, block):
             True,
             num_warps=warps,
             num_stages=1,
-            enable_fp_fusion=True,
+            enable_fp_fusion=fusion,
         )
     return b, partial.sum(0)

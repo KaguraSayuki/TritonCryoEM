@@ -53,6 +53,59 @@ def _implementation():
     return h.hexdigest()[:20]
 
 
+def _windows_driver(backend):
+    """Use installed display-driver versions when Torch lacks a device version."""
+    vendor = {"cuda": "VEN_10DE", "hip": "VEN_1002", "xpu": "VEN_8086"}.get(backend)
+    if vendor is None:
+        return None
+    path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    versions = set()
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                name = winreg.EnumKey(root, i)
+                if not name.isdecimal():
+                    continue
+                try:
+                    with winreg.OpenKey(root, name) as adapter:
+                        match = winreg.QueryValueEx(adapter, "MatchingDeviceId")[0]
+                        if vendor in str(match).upper():
+                            version = winreg.QueryValueEx(adapter, "DriverVersion")[0]
+                            if version:
+                                versions.add(str(version))
+                except OSError:
+                    continue
+    except (ImportError, OSError):
+        return None
+    # A same-vendor multi-GPU machine may have several installed versions.
+    return ",".join(sorted(versions)) or None
+
+
+def _driver_version(props, backend):
+    driver = getattr(props, "driver_version", None)
+    if driver:
+        return str(driver)
+    if platform.system() == "Windows":
+        return _windows_driver(backend)
+    if backend in ("cuda", "hip"):
+        module = "nvidia" if backend == "cuda" else "amdgpu"
+        paths = [Path(f"/sys/module/{module}/version")]
+        if backend == "cuda":
+            paths.append(Path("/proc/driver/nvidia/version"))
+        else:
+            paths.append(Path("/sys/module/amdgpu/srcversion"))
+        for path in paths:
+            try:
+                value = path.read_text().strip()
+            except OSError:
+                continue
+            if value:
+                return value.splitlines()[0]
+    return None
+
+
 @lru_cache(maxsize=16)
 def _hardware(device):
     backend = device.type
@@ -82,17 +135,10 @@ def _hardware(device):
             max_threads=getattr(p, "max_threads_per_block", 0)
             or getattr(p, "max_work_group_size", 0),
         )
-        driver = getattr(p, "driver_version", None)
-        if driver is None and backend in ("cuda", "hip"):
-            path = "/sys/module/" + ("nvidia" if backend == "cuda" else "amdgpu") + "/version"
-            try:
-                driver = Path(path).read_text().strip()
-            except OSError:
-                driver = platform.release()
         versions.update(
             target=op._target_key(device),
             runtime=getattr(torch.version, backend, None),
-            driver=driver,
+            driver=_driver_version(p, backend),
             triton=str(triton.__version__),
             memory=p.total_memory,
             device_id=_digest(str(getattr(p, "uuid", device)))[:16],
@@ -130,22 +176,29 @@ def _estep(args, options, packed):
         return None, op.triton_estep_pose_search(*args, **options)
     from . import _hard_em as kernels
 
+    # Contracting c * s - p can flip argmin even outside the near-tie window.
+    fusion = bool(options) and not options.get("guard")
     if "width" in options:
-        batch, table = kernels.streamed(*args, options["width"], block=options["block"])
+        batch, table = kernels.streamed(
+            *args, options["width"], block=options["block"], fusion=fusion
+        )
     else:
         batch = kernels.prepare(*args)
-        table = kernels.scores(batch, match_dispatch=not options, tile=options.get("tile"))
+        table = kernels.scores(
+            batch, match_dispatch=not options, tile=options.get("tile"), fusion=fusion
+        )
     if options.get("guard"):
-        table = kernels.repair_near(batch, table, 2 * _TOL)
+        table = kernels.repair_near(batch, table, 2 * _TOL, split=options["split"])
     return batch, table
 
 
 def _mstep(args, batch, labels, method, options):
     _, particles, rotations, ctf = args
     if "config" in options:
-        from ._hard_em import grouped
+        from ._hard_em import _grouped_from_argmin
 
-        return grouped(batch, labels, **options)
+        # Both the reference used for screening and the hot path use argmin(1).
+        return _grouped_from_argmin(batch, labels, **options)
     fn = op.triton_mstep_backproject
     if not options:
         if method == "scatter":
@@ -336,9 +389,10 @@ class AutoHardEM:
     Create one instance per workload and reuse it. Inputs match the public
     contiguous, unshifted, linear operators at the default radius and unit weight.
     The first call may compile, synchronize and time alternatives. Warm before
-    CUDA graph capture. By default close rows use the public E reduction.
-    preserve_scores retains that reduction for all rows. guard_scores=False
-    explicitly permits different reduction orders even for near ties.
+    CUDA graph capture. The default keeps the public E reduction for all rows.
+    Set preserve_scores=False to tune E with a relative near-tie check on
+    Triton. Additionally setting guard_scores=False permits FMA and unguarded
+    reordering. Both alternative E policies can change argmin on new inputs.
     cache_only runs the public pair on a miss. workload separates different
     assignment distributions of the same shape. Use retune=True to refresh.
     """
@@ -347,7 +401,7 @@ class AutoHardEM:
         self,
         cache_dir=None,
         *,
-        preserve_scores=False,
+        preserve_scores=True,
         guard_scores=True,
         cache_only=False,
         max_partial_bytes=64 << 20,
@@ -381,16 +435,16 @@ class AutoHardEM:
             [identity, asdict(shape), self._preserve, self._guard, self._limit, self._workload]
         )
         path = self._cache / (key + ".json")
-        # Only the direct Triton path has a row-selective public reduction.
-        # On Metal and the small-grid atomic path keep the original E by default.
-        fixed = self._preserve or (
-            self._guard
-            and (hw.backend == "mps" or op._estep_use_split_v2(shape.n, shape.m, shape.k, device))
-        )
+        # Split-K determines how to retry a row, not which schedules may compete.
+        metal = hw.backend == "mps"
+        split = not metal and op._estep_use_split_v2(shape.n, shape.m, shape.k, device)
+        fixed = self._preserve or (self._guard and metal)
         es, ms = candidates(hw, shape, partial_limit=self._limit, preserve_scores=fixed)
         if self._guard and not fixed:
-            es = {name: dict(cfg, guard=True) if cfg else {} for name, cfg in es.items()}
-        if hw.backend == "mps":
+            es = {
+                name: dict(cfg, guard=True, split=split) if cfg else {} for name, cfg in es.items()
+            }
+        if metal:
             from .metal.ops import _brick_capacity
 
             if shape.n > _brick_capacity(shape.d, shape.k):
@@ -400,9 +454,14 @@ class AutoHardEM:
             "hardware": identity,
             "shape": asdict(shape),
             "score_policy": "preserve" if fixed else "guarded" if self._guard else "fast",
+            "public_reduction": "metal" if metal else "split-atomic" if split else "direct",
+            "e_candidates": list(es),
             "skipped": {},
         }
-        plan = None if retune else _read(path, key, es, ms)
+        persistent = bool(identity.get("driver"))
+        if not persistent:
+            report["cache_disabled"] = "unknown GPU driver version"
+        plan = _read(path, key, es, ms) if persistent and not retune else None
         if plan:
             report["source"] = "disk"
         elif self._cache_only and not retune:
@@ -422,7 +481,8 @@ class AutoHardEM:
                 plan = _PUBLIC
             else:
                 try:
-                    _save(path, key, plan)
+                    if persistent:
+                        _save(path, key, plan)
                 except OSError as exc:
                     report["cache_error"] = type(exc).__name__
         report["plan"] = plan
@@ -479,7 +539,7 @@ class AutoHardEM:
                     # serving that same winner to a new process.
                     key = report["key"]
                     path = self._cache / (key + ".json")
-                    if _read(path, key, es, ms) == plan:
+                    if "cache_disabled" not in report and _read(path, key, es, ms) == plan:
                         try:
                             _save(path, key, _PUBLIC)
                         except OSError as write_error:

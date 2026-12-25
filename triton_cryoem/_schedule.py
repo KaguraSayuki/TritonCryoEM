@@ -98,7 +98,7 @@ def candidates(hw, s, *, partial_limit, preserve_scores):
             for p in sorted(parts):
                 if p > 1 and 4 * n * m * p > partial_limit:
                     continue
-                es[f"full-{a}x{b}-w{w}-p{p}"] = {"tile": (a, b, 32, p, w, stages, True, True)}
+                es[f"full-{a}x{b}-w{w}-p{p}"] = {"tile": (a, b, 32, p, w, stages, True)}
         widths = _widths(hw, s, k)
         # Few output tiles need parallel K reduction more than serial slabs.
         if ceil(n / 8) * ceil(m / 16) >= max(1, hw.units // 2):

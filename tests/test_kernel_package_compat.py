@@ -48,7 +48,16 @@ def test_standalone_kit_legacy_import_and_locked_harness(tmp_path):
     preview = json.loads((directory / "preview.json").read_text())
     assert preview["mode"] == "preview"
     assert "plan" not in preview["results"][0]
-    assert "public" in preview["results"][0]["E"]
+    assert preview["policy"] == "preserve"
+    assert preview["results"][0]["E"] == ["public"]
+    subprocess.run(
+        [sys.executable, "-IS", "tune_hard_em.py", "--preview", "cuda", "--guarded",
+         "--units", "170", "--lanes", "32", "--cache-mib", "96", "--out", "guarded.json"],
+        cwd=directory, check=True, capture_output=True, text=True,
+    )
+    guarded = json.loads((directory / "guarded.json").read_text())
+    assert guarded["policy"] == "guarded"
+    assert len(guarded["results"][0]["E"]) > 1
     _isolated_import(directory, """
 from pathlib import Path
 import triton_cryoem_kernels as legacy
